@@ -467,8 +467,8 @@ class ScreenTextTest {
     }
 
     @Test fun directSheetExplainsWhatAppsCanSeeUnderLockdown() {
-        assertEquals("Direct apps usually skip the VPN. Apps using the DNS filter stay in unbraid. Website and local rules can override Direct. Choose Direct in Apps.", directSheetNote(lockdown = false))
-        assertEquals("With ‘Block connections without VPN’ on, apps here can still see a VPN. Website and local rules can override Direct. Choose Direct in Apps.",
+        assertEquals("Direct apps usually skip the VPN. Apps using the DNS filter stay in unbraid. Website and local rules can override Direct. Choose Direct in Rules.", directSheetNote(lockdown = false))
+        assertEquals("With ‘Block connections without VPN’ on, apps here can still see a VPN. Website and local rules can override Direct. Choose Direct in Rules.",
             directSheetNote(lockdown = true))
     }
 

@@ -432,7 +432,7 @@ class SitesTest {
         val next = "A broader website rule or a list can take over. Otherwise the app's route applies."
         assertEquals("No app chose it. 1 website rule is removed. $next You can add the route again, but not those choices.", removeText(0, emptyList(), 1))
         assertEquals("No app in Work chose it. 2 website rules are removed. $next The route stays for other profiles.", dropText("Work", 0, sites = 2))
-        assertEquals("1 website is on a route that no longer exists, so it's blocked. Remove it, or choose a route on Apps.", missingSitesText(1))
+        assertEquals("1 website is on a route that no longer exists, so it's blocked. Remove it, or choose a route in Rules.", missingSitesText(1))
         assertEquals("Netherlands · 1 app elsewhere · 3 websites", summary(setup, Profile("P", "nl", setup.apps, sites = setup.sites)))
     }
 
@@ -443,7 +443,7 @@ class SitesTest {
         val rules = listOf(ListRule("news", "gone"), ListRule("work", "gone", on = false), ListRule("local", DIRECT), ListRule(UDP443, BLOCK))
         val s = setup.copy(apps = emptyMap(), sites = emptyMap(), rules = rules)
         assertEquals(listOf(rules.first()), s.missingListRules())
-        assertEquals("1 list uses a route that no longer exists. Traffic matching its rule is blocked. Choose a route in Apps, Lists.", missingListsText(1))
+        assertEquals("1 list uses a route that no longer exists. Traffic matching its rule is blocked. Choose a route in Rules, Lists.", missingListsText(1))
         assertEquals("Netherlands · no apps elsewhere · 3 lists, 1 off", summary(s, s.live))
     }
 

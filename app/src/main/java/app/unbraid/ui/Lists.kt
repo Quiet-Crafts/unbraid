@@ -7,6 +7,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
@@ -45,12 +47,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.retain.retain
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -59,10 +63,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -70,6 +80,7 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.SecureFlagPolicy
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.unbraid.APP
 import app.unbraid.data.Act
@@ -86,15 +97,23 @@ import app.unbraid.data.Route
 import app.unbraid.data.RuleCatalog
 import app.unbraid.data.RuleDat
 import app.unbraid.data.RuleImport
+import app.unbraid.data.RuleList
 import app.unbraid.data.Setup
 import app.unbraid.data.Terms
 import app.unbraid.data.UDP443
+import app.unbraid.data.blockFirst
+import app.unbraid.data.blocks
 import app.unbraid.data.builtIn
+import app.unbraid.data.dragged
 import app.unbraid.data.families
 import app.unbraid.data.hostOf
+import app.unbraid.data.grouped
+import app.unbraid.data.inOrder
+import app.unbraid.data.joined
 import app.unbraid.data.list
 import app.unbraid.data.moved
 import app.unbraid.data.plan
+import app.unbraid.data.sentTo
 import app.unbraid.data.size
 import app.unbraid.data.toAdd
 import app.unbraid.vpn.ListUpdate
@@ -136,6 +155,9 @@ internal fun ruleNote(to: String) = when (to) {
 }
 
 internal val LISTS_INFO = Info("Lists", "How lists work", "Your own websites come first, then these lists from the top down. The first match decides, and an app's own route comes after them.", listOf(
+    "Lists that go to the same route stand together in a block, with their own numbers. Hold a list and drag it to change its place in the block.",
+    "When two lists hold the same website, the block on top wins. To put a block on top, open one of its lists and choose Put this block first.",
+    "A mixed order can show a route twice. Group lists by route brings its lists together, which can change which list wins.",
     "They work only in apps that pass through $APP. A blocked app stays blocked.",
     "Your home network, tailnet and local network keep their own routes.",
     "A website is checked by name first, in all lists. Only then do its addresses count, as the app's own route finds them. For an app on Direct, your phone's connection looks them up.",
@@ -223,51 +245,251 @@ internal class ListAdd(val rules: List<NewRule>, val via: String?, val auto: Boo
 
 // ---- the page ----
 
-/** The Lists page of Apps: the profile's rules in the order they are checked, then the saved lists it has no rule for. */
-internal fun LazyListScope.lists(ui: Ui, setup: Setup, offered: List<Route>, here: Set<String>?, open: String?, onOpen: (String?) -> Unit, onDetails: (String) -> Unit) {
-    if (setup.rules.isEmpty() && setup.lists.isEmpty()) item("lists-empty") {
+/** What the Lists page shows for a search: rules with their place in the whole order, saved lists without a rule, and the offer to block QUIC. */
+internal class ShownLists(val rules: List<IndexedValue<ListRule>>, val unused: List<RuleList>, val quic: Boolean) {
+    val none get() = rules.isEmpty() && unused.isEmpty() && !quic
+}
+
+/** The lists whose name or publisher ([from], by list) has [query] in it (empty = all), with [filter] only the rules that go there. A rule keeps its number: that is its place among all of them. */
+internal fun shownLists(s: Setup, query: String, filter: String? = null, from: Map<String, String> = emptyMap()): ShownLists {
+    fun hit(name: String, id: String? = null) = query.isEmpty() || name.contains(query, true) || from[id]?.contains(query, true) == true
+    val ruled = s.rules.mapTo(HashSet()) { it.list }
+    return ShownLists(s.rules.withIndex().filter { (filter == null || it.value.to == filter) && hit(ruleName(s, it.value), it.value.list) },
+        // Neither of these has a route yet.
+        s.lists.filter { filter == null && it.id !in ruled && hit(it.name, it.id) }, filter == null && UDP443 !in ruled && hit("Block $QUIC"))
+}
+
+/** Which item of the unfiltered Lists page ([lists]) shows [list]'s rule; -1 = none. */
+internal fun listItem(rules: List<ListRule>, list: String): Int {
+    val blocks = rules.blocks()
+    val label = if (blocks.size > 1) 1 else 0
+    var at = if (blocks.any { it.nth > 0 }) 1 else 0 // the offer to group them
+    for (b in blocks) {
+        val i = b.rules.indexOfFirst { it.list == list }
+        if (i >= 0) return at + label + i
+        at += label + b.rules.size
+    }
+    return -1
+}
+
+/** A rule's row on the page: where it starts, and how tall it is. */
+internal class Slot(val at: Int, val size: Int) { val end get() = at + size }
+
+/**
+ * Which of the rule rows on screen, [rows] from the top, the one at [held] trades places with, when it is drawn at [top] and
+ * is [tall]; null while it belongs where it is. Past the first or last row it takes that end. A taller neighbour is passed
+ * only once the held row would also stay in its new place, or the two would keep trading.
+ */
+internal fun tradePlace(rows: List<Slot>, held: Int, top: Float, tall: Int): Int? {
+    val middle = (top + tall / 2f).coerceIn(rows.first().at.toFloat(), rows.last().end - 1f)
+    val over = rows.indexOfFirst { middle >= it.at && middle < it.end }
+    if (over < 0 || over == held) return null
+    val stays = if (over > held) middle >= rows[over].end - tall else middle < rows[over].at + tall
+    return over.takeIf { stays }
+}
+
+/** How far to scroll this frame for a row at [top] that was picked up at [from]: only once it is pulled past an edge, never for one that was cut off there already. */
+internal fun edgePull(top: Float, tall: Int, from: Float, start: Int, end: Int): Float {
+    val above = top - start
+    val below = top + tall - end
+    return if (above < 0 && top < from) (above / 4).coerceAtLeast(-24f) else if (below > 0 && top > from) (below / 4).coerceAtMost(24f) else 0f
+}
+
+/**
+ * One rule held and dragged to another place. The page shows the order as it would become; it is saved once, on letting go,
+ * because every saved change of the order restarts what the rules apply to.
+ */
+@Stable
+internal class ListDrag(private val page: LazyListState, private val save: (before: List<ListRule>, now: List<String>) -> Unit) {
+    /** The dragged rule's list, null when none is held. */
+    var list by mutableStateOf<String?>(null)
+        private set
+    /** All rules' lists in the order on screen, while one is dragged and until that is saved. */
+    var order by mutableStateOf<List<String>?>(null)
+        private set
+    private var rules = emptyList<ListRule>()
+    private var before = emptyList<String>()
+    private var shown = emptyList<String>()
+    private var to = 0
+    /** Where the finger has the row's top, in the page's own measure. */
+    private var top by mutableFloatStateOf(0f)
+    private var from = 0f
+    private var picked = 0
+    /** The row's height as it will be: without its open choices, which are closing, and without the lines only an open row has. */
+    private val tall get() = minOf(picked, row(list)?.size ?: picked)
+
+    private fun row(list: String?) = page.layoutInfo.visibleItemsInfo.firstOrNull { it.key == "rule:$list" }
+    /** How far the held row is drawn from its place in the list. */
+    fun shift(list: String) = if (list != this.list) 0f else row(list)?.let { place() - it.offset } ?: 0f
+
+    /** Where the held row is drawn: under the finger, but never outside its own block. */
+    private fun place(): Float {
+        val now = shown.toMutableList().apply { list?.let { remove(it); add(to, it) } }
+        val low = row(now.firstOrNull())?.offset?.toFloat() ?: Float.NEGATIVE_INFINITY
+        val high = row(now.lastOrNull())?.let { if (now.last() == list) it.offset else it.offset + it.size - tall }?.toFloat() ?: Float.POSITIVE_INFINITY
+        return top.coerceIn(low, maxOf(low, high))
+    }
+
+    /** [rules] = all of them in order; [shown] = those of its block that the search and filter leave on screen. */
+    fun start(list: String, rules: List<ListRule>, shown: List<String>, tall: Int) {
+        val row = row(list) ?: return
+        val all = rules.map { it.list }
+        this.rules = rules; before = all; this.shown = shown; to = shown.indexOf(list); top = row.offset.toFloat(); from = top; picked = tall
+        order = all; this.list = list
+    }
+    fun move(by: Float) { top += by; settle() }
+
+    private class Follow(val rules: List<ListRule>, val list: String, val offset: Int)
+    private var follow: Follow? = null
+
+    /** Before a tap that moves [list]'s rule away from its place in [rules]: what was tapped stays where it is on screen. */
+    fun follow(rules: List<ListRule>, list: String) {
+        follow = page.layoutInfo.visibleItemsInfo.firstOrNull { it.key == "rule:$list" }?.let { Follow(rules, list, it.offset) }
+    }
+
+    /** The page is about to show [rules], after [above] items of its own. */
+    fun landed(rules: List<ListRule>, above: Int) {
+        val f = follow?.takeIf { it.rules != rules } ?: return
+        follow = null
+        val at = listItem(rules, f.list)
+        if (at >= 0) page.requestScrollToItem(above + at, -f.offset)
+    }
+
+    /** Takes the place of the row that the held one's middle is over. */
+    fun settle() {
+        val held = list ?: return
+        val row = row(held) ?: return
+        val now = shown.toMutableList().apply { remove(held); add(to, held) }
+        // Only the rows it may trade with: those of its own block.
+        val rows = page.layoutInfo.visibleItemsInfo.filter { (it.key as? String)?.removePrefix("rule:") in shown }
+        // Still laid out as before the last move: judging that again would move it straight back.
+        val laid = rows.map { (it.key as String).removePrefix("rule:") }
+        if (now.filter(laid::contains) != laid) return
+        val over = rows[tradePlace(rows.map { Slot(it.offset, it.size) }, rows.indexOfFirst { it.key == row.key }, place(), tall) ?: return]
+        to = now.indexOf((over.key as String).removePrefix("rule:"))
+        order = before.dragged(shown, held, to)
+        // The list keeps its first row in place by key: when that one moves, the page would scroll along with it.
+        if (minOf(row.index, over.index) <= page.firstVisibleItemIndex) page.requestScrollToItem(page.firstVisibleItemIndex, page.firstVisibleItemScrollOffset)
+    }
+
+    /** How far to scroll this frame: the held row past the top (negative) or the bottom of the page. */
+    fun edge(): Float {
+        if (list == null) return 0f
+        val info = page.layoutInfo
+        return edgePull(place(), tall, from, info.viewportStartOffset, info.viewportEndOffset)
+    }
+
+    fun end(keep: Boolean) {
+        val new = order
+        list = null
+        if (keep && new != null && new != before) save(rules, new) else order = null
+    }
+    fun clear() { order = null }
+}
+
+/** Why the Lists page is empty: the search [query], the route [filter] by name, or both. */
+internal fun emptyLists(query: String, filter: String?) = when {
+    filter == null -> "No lists match \"$query\"."
+    query.isEmpty() -> "No lists use $filter."
+    else -> "No lists on $filter match \"$query\"."
+}
+
+/** The Lists page of Rules: the profile's rules in the order they are checked, then the saved lists it has no rule for. */
+internal fun LazyListScope.lists(ui: Ui, saved: Setup, offered: List<Route>, here: Set<String>?, from: Map<String, String>, query: String, filter: String?, showAll: () -> Unit, drag: ListDrag, open: String?, onOpen: (String?) -> Unit, onDetails: (String) -> Unit) {
+    val setup = drag.order?.let { saved.copy(rules = saved.rules.inOrder(it)) } ?: saved
+    if (query.isEmpty() && filter == null && setup.rules.isEmpty() && setup.lists.isEmpty()) item("lists-empty") {
         Text("No lists yet. Add a public list of websites or addresses, or bring the rules of another VPN app.", style = Type.sub, color = Ink.dim, modifier = Modifier.padding(horizontal = 24.dp, vertical = 16.dp))
     }
-    itemsIndexed(setup.rules, key = { _, r -> "rule:${r.list}" }) { i, r ->
-        Box(Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null)) {
-            RuleRow(ui, setup, r, i, offered, r.list == UDP443 || here == null || r.list in here, open == r.list, { onOpen(r.list.takeIf { open != it }) }, { onDetails(r.list) })
+    val shown = shownLists(setup, query, filter, from)
+    if (shown.none && (query.isNotEmpty() || filter != null)) {
+        item("lists-no-match") {
+            val name = when (filter) { null -> null; DIRECT -> "Direct"; BLOCK -> "Block"; else -> setup.choiceLabel(filter) ?: "this route" }
+            Column(Modifier.padding(horizontal = 24.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(emptyLists(query, name), style = Type.sub, color = Ink.dim)
+                if (filter != null) Secondary("Show all", showAll)
+            }
+        }
+        return
+    }
+    val blocks = setup.rules.blocks()
+    if (query.isEmpty() && filter == null && blocks.any { it.nth > 0 }) item("lists-group") {
+        GroupRow(0, 1, "Group lists by route", "A route shows more than once. Grouping can change which list wins.", onClick = { ui.editRules { it.grouped() } })
+    }
+    for ((n, block) in blocks.withIndex()) {
+        val rows = shown.rules.filter { it.index - block.start in block.rules.indices }
+        if (rows.isEmpty()) continue
+        // One route only: there is nothing to tell apart.
+        if (blocks.size > 1) item("block:${block.to}:${block.nth}") {
+            Box(Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null)) { SectionLabel(blockName(setup, block.to)) }
+        }
+        val listed = rows.map { it.value.list }
+        // While searching, blocks that don't show would make this look like nothing happened.
+        fun first(list: String): (() -> Unit)? = if (n == 0 || query.isNotEmpty() || filter != null) null else ({ drag.follow(setup.rules, list); ui.editRules { it.blockFirst(list) } })
+        items(rows, key = { "rule:${it.value.list}" }) { (i, r) ->
+            val held = drag.list == r.list
+            // The held row follows the finger; the others slide out of its way.
+            Box((if (held) Modifier.zIndex(1f) else Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null)).graphicsLayer { translationY = drag.shift(r.list) }) {
+                RuleRow(ui, setup, r, i - block.start, from[r.list], offered, r.list == UDP443 || here == null || r.list in here, open == r.list, { onOpen(r.list.takeIf { open != it }) }, { to -> if (query.isEmpty() && filter == null) drag.follow(setup.rules, r.list); ui.editRules { it.sentTo(r.list, to) } }, first(r.list), { onDetails(r.list) }, held, listed) { tall ->
+                    onOpen(null)
+                    drag.start(r.list, setup.rules, listed, tall)
+                    drag
+                }
+            }
         }
     }
-    val unused = setup.lists.filter { l -> setup.rules.none { it.list == l.id } }
+    val unused = shown.unused
     if (unused.isNotEmpty()) {
         item("lists-unused") { SectionLabel("Saved, no rule here") }
         itemsIndexed(unused, key = { _, l -> "list:${l.id}" }) { i, l ->
-            GroupRow(i, unused.size, l.name, listCounts(l.names, l.addresses), onClick = { onDetails(l.id) }, trailing = { Chevron() })
+            GroupRow(i, unused.size, l.name, listOfNotNull(from[l.id]?.let { "From $it" }, listCounts(l.names, l.addresses)).joinToString(" · "), onClick = { onDetails(l.id) }, trailing = { Chevron() })
         }
     }
-    if (setup.rules.none { it.list == UDP443 }) item("lists-quic") {
+    if (shown.quic) item("lists-quic") {
         Gap(12.dp)
         GroupRow(0, 1, "Block $QUIC", "Most apps then use ordinary HTTPS. Helps where a server carries UDP badly.", onClick = { ui.editRules { listOf(ListRule(UDP443, BLOCK)) + it } },
             checked = false, trailing = { Toggle(false) })
     }
-    item("lists-note") { InfoNote("Checked from the top, after your own websites", LISTS_INFO, Modifier.padding(start = 24.dp, end = Gutter)) }
+    item("lists-note") { InfoNote(if (setup.rules.size > 1) if (setup.rules.blocks().size > 1) "The top block wins, then the top list in it" else "The first match wins. Hold a list to move it." else "Checked from the top, after your own websites", LISTS_INFO, Modifier.padding(start = 24.dp, end = Gutter)) }
 }
 
+/** The name over a route's block of lists. */
+internal fun blockName(s: Setup, to: String) = when (to) { BLOCK -> "Blocked"; DIRECT -> "Direct"; else -> s.choiceLabel(to) ?: "A route that no longer exists" }
+
 @Composable
-private fun RuleRow(ui: Ui, setup: Setup, r: ListRule, place: Int, offered: List<Route>, here: Boolean, expanded: Boolean, onToggle: () -> Unit, onDetails: () -> Unit) {
+private fun RuleRow(ui: Ui, setup: Setup, r: ListRule, place: Int, from: String?, offered: List<Route>, here: Boolean, expanded: Boolean, onToggle: () -> Unit, onRoute: (String) -> Unit, onFirst: (() -> Unit)?, onDetails: () -> Unit, held: Boolean, listed: List<String>, hold: (Int) -> ListDrag) {
     val list = setup.list(r)
     val route = setup.route(r.to)
     val state = ruleState(setup, r, here)
-    val ground by animateColorAsState(if (expanded) Ink.surface else Color.Transparent, MaterialTheme.motionScheme.fastEffectsSpec(), label = "row")
+    val ground by animateColorAsState(if (held) Ink.surfaceTop else if (expanded) Ink.surface else Color.Transparent, MaterialTheme.motionScheme.fastEffectsSpec(), label = "row")
+    val haptic = LocalHapticFeedback.current
+    val onHold by rememberUpdatedState(hold)
+    // Among the rows on screen: past a hidden one, a tap would seem to do nothing.
+    fun move(by: Int): Boolean { ui.editRules { it.moved(r.list, by, listed) }; return true }
+    val at = listed.indexOf(r.list)
+    // For TalkBack and switches, which can't hold and drag.
+    val moves = listOfNotNull(CustomAccessibilityAction("Move up") { move(-1) }.takeIf { at > 0 }, CustomAccessibilityAction("Move down") { move(1) }.takeIf { at < listed.lastIndex })
     fun change(f: (ListRule) -> ListRule) = ui.editRules { rules -> rules.map { if (it.list == r.list) f(it) else it } }
     Column(Modifier.padding(horizontal = 8.dp).fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(ground)) {
         Row(
             Modifier.fillMaxWidth().heightIn(min = 60.dp).tap(onToggle, if (expanded) "Close" else "Change this rule")
-                .semantics { stateDescription = "Number ${place + 1}, $state" + if (expanded) ", open" else "" }.padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp),
+                .pointerInput(r.list) {
+                    var drag: ListDrag? = null
+                    detectDragGesturesAfterLongPress(
+                        onDragStart = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); drag = onHold(size.height) },
+                        onDragEnd = { drag?.end(true) }, onDragCancel = { drag?.end(false) },
+                    ) { change, by -> change.consume(); drag?.move(by.y) }
+                }
+                .semantics { stateDescription = "Number ${place + 1}, $state" + if (expanded) ", open" else ""; customActions = moves }.padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = closedCentre(expanded), horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             // The place in the order: it decides which rule wins.
             Box(Modifier.size(40.dp).clip(RoundedCornerShape(14.dp)).background(Ink.surfaceTop).clearAndSetSemantics {}, contentAlignment = Alignment.Center) {
                 Text("${place + 1}", style = Type.code, color = if (r.on) Ink.text else Ink.dim)
             }
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Column(Modifier.weight(1f).padding(vertical = 1.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(ruleName(setup, r), style = Type.body, color = if (r.on) Ink.text else Ink.dim, maxLines = if (expanded) Int.MAX_VALUE else 1, overflow = TextOverflow.Ellipsis)
-                Text(state, style = Type.caption, color = if (!builtIn(r.to) && route == null) Ink.bad else Ink.dim)
+                // Lists of one name from two publishers can hold quite different websites.
+                Text(listOfNotNull(state, from?.let { "from $it" }).joinToString(" · "), style = Type.caption, color = if (!builtIn(r.to) && route == null) Ink.bad else Ink.dim)
                 if (expanded && list != null) Text(listCounts(list.names, list.addresses), style = Type.caption, color = Ink.dim)
                 if (expanded && list?.noResolve == true) Text(DIALLED, style = Type.caption, color = Ink.dim)
             }
@@ -276,12 +498,13 @@ private fun RuleRow(ui: Ui, setup: Setup, r: ListRule, place: Int, offered: List
         }
         AnimatedVisibility(expanded) {
             Column {
-                if (r.list != UDP443) RouteTiles(routeTiles(setup, offered), r.to, ruleNote(r.to)) { to -> change { it.copy(to = to) } }
+                if (r.list != UDP443) RouteTiles(routeTiles(setup, offered), r.to, ruleNote(r.to), onPick = onRoute)
                 GroupRow(0, 1, "Use this rule", if (here) null else if (list?.url == null) "Import the list again first." else "Download the list first, in Details.", onClick = { if (here || r.on) change { it.copy(on = !it.on) } else onDetails() },
                     checked = r.on, trailing = { Toggle(r.on) })
                 FlowRow(Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
-                    if (place > 0) Secondary("Move up", { ui.editRules { it.moved(r.list, -1) } })
-                    if (place < setup.rules.lastIndex) Secondary("Move down", { ui.editRules { it.moved(r.list, 1) } })
+                    if (at > 0) Secondary("Move up", { move(-1) })
+                    if (at < listed.lastIndex) Secondary("Move down", { move(1) })
+                    if (onFirst != null) Secondary("Put this block first", onFirst)
                     if (list != null) Secondary("Details", onDetails)
                     Secondary("Remove", { ui.editRules { rules -> rules.filter { it.list != r.list } } }, color = Ink.bad)
                 }
@@ -295,7 +518,7 @@ private fun RuleRow(ui: Ui, setup: Setup, r: ListRule, place: Int, offered: List
 internal fun AddListBar(ui: Ui, profile: String?, onFind: () -> Unit) = Row(
     Modifier.fillMaxWidth().padding(Gutter), horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End), verticalAlignment = Alignment.CenterVertically,
 ) {
-    Secondary("Type or import", { ui.listDraft = ListDraft(profile) })
+    Secondary("Add your own list", { ui.listDraft = ListDraft(profile) })
     Box(Modifier.size(56.dp).clip(RoundedCornerShape(16.dp)).background(Ink.accent).tap(onFind, role = Role.Button), contentAlignment = Alignment.Center) {
         Icon(Icons.add, "Find a public list", Modifier.size(24.dp), tint = Ink.onAccent)
     }
@@ -421,7 +644,7 @@ internal fun FindListSheet(ui: Ui, setup: Setup, offered: List<Route>, profile: 
         } else Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             val loaded = shown != null
             val entries = remember(picked, loaded) { if (loaded) picked.mapNotNull { url -> RuleCatalog.entries.firstOrNull { it.url == url } } else emptyList() }
-            SheetTitle("Where should these go?", entries.joinToString { it.reference })
+            SheetTitle("Where should these go?", entries.joinToString { "${it.reference} from ${it.family}" })
             Box(Modifier.padding(start = 10.dp)) { RouteTiles(routeTiles(setup, offered), to, to?.let(::ruleNote), indent = false) { to = it } }
             Through(ways, setup, through, { via = it }, auto) { auto = it }
             Column(Modifier.padding(horizontal = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -473,7 +696,7 @@ private fun OwnRules(ui: Ui, setup: Setup, offered: List<Route>, draft: ListDraf
         if (draft.file == null && !draft.busy && draft.text == text) draft.read = read
     }
     fun add(rules: List<NewRule>, via: String?, auto: Boolean) = ui.addRules(ListAdd(rules, via, auto, draft.profile))
-    SheetTitle(if (draft.editing != null) "Edit list" else "Your own rules", if (draft.editing != null) null else "Websites and addresses, or the rules of v2rayNG, Hiddify, Clash, sing-box, Happ and others")
+    SheetTitle(if (draft.editing != null) "Edit list" else "Your own list", if (draft.editing != null) null else "Websites and addresses, or the rules of v2rayNG, Hiddify, Clash, sing-box, Happ and others")
     if (dat != null) DatChoice(dat.second, draft.picked) { draft.picked = it }
     else if (draft.file != null) Text("From ${draft.file}", style = Type.sub, modifier = Modifier.padding(horizontal = 24.dp))
     else OutlinedTextField(
@@ -651,7 +874,7 @@ internal fun ListSheet(ui: Ui, routes: AppRoutes, offered: List<Route>, id: Stri
             }
             if (setup.rules.none { it.list == id }) {
                 Text("Add a rule for it here", style = Type.sub, modifier = Modifier.padding(horizontal = 24.dp))
-                Box(Modifier.padding(start = 10.dp)) { RouteTiles(routeTiles(setup, offered), null, null, indent = false) { to -> ui.editRules { it + ListRule(id, to, on = here) } } }
+                Box(Modifier.padding(start = 10.dp)) { RouteTiles(routeTiles(setup, offered), null, null, indent = false) { to -> ui.editRules { it.joined(ListRule(id, to, on = here)) } } }
             }
             FlowRow(Modifier.padding(horizontal = 8.dp)) {
                 if (list.url == null && here) Secondary("Edit", { scope.launch { if (ui.openOwnList(id)) close() } })

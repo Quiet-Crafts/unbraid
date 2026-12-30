@@ -346,7 +346,8 @@ class ScreensWiringTest {
     @Test fun appRuleCountsWaitForDisclosureAndTheChipBelongsOnlyToApps() {
         val apps = src("ui/AppsScreen.kt")
         assertTrue("if (disclosed) routes.appRuleSummary(rules) else null" in apps)
-        assertTrue("if (!sites && disclosed) FilterChip(\"\$APP_RULES (\${rules.size})\"" in apps)
+        assertTrue("val forApps = shelf == Shelf.Apps\n" in apps)
+        assertTrue("if (forApps && disclosed) FilterChip(\"\$APP_RULES (\${rules.size})\"" in apps)
         assertTrue("if (filter == APP_RULES) a.pkg in rules || a.pkg == open" in apps)
     }
 
@@ -395,5 +396,13 @@ class ScreensWiringTest {
         assertTrue(v.contains("wifiStatus.value = WifiStatus()"))
         assertTrue(v.contains("val secure: Boolean = false"))
         assertTrue(v.contains("secure = seen?.secure == true"))
+    }
+
+    /** A long app name ends in dots: the figures of every row stay in one column on the right. */
+    @Test fun aLongAppNameStaysOnOneLineInFlows() {
+        val stats = src("ui/StatsScreen.kt")
+        assertTrue("StatsRow(i, list.size, title, sub, lines = 1," in stats)
+        assertTrue("maxLines = lines, overflow = TextOverflow.Ellipsis" in stats)
+        assertTrue("return Row(frame, verticalAlignment = Alignment.CenterVertically) { named(Modifier.weight(1f)); trailing() }" in stats)
     }
 }

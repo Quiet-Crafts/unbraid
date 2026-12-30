@@ -47,7 +47,7 @@ computers at home while apps use their VPNs.
 <table align="center">
   <tr>
     <td align="center" width="20%"><img src=".github/screenshots/routes.png" alt="Routes screen: the profile in use, a default exit in the Netherlands, and Chrome, YouTube and a website in the US, Gmail in Sweden, Drive and a website in Japan" width="170"></td>
-    <td align="center" width="20%"><img src=".github/screenshots/apps.png" alt="Apps screen: every installed app with the exit it uses, one set to Direct and one blocked" width="170"></td>
+    <td align="center" width="20%"><img src=".github/screenshots/apps.png" alt="Rules screen: every installed app with the exit it uses, one set to Direct and one blocked" width="170"></td>
     <td align="center" width="20%"><img src=".github/screenshots/websites.png" alt="Websites list: one website through Japan, one through the United States, one Direct and one blocked" width="170"></td>
     <td align="center" width="20%"><img src=".github/screenshots/providers.png" alt="Choosing a location for a new route, with the list of signed-in providers open" width="170"></td>
     <td align="center" width="20%"><img src=".github/screenshots/stats.png" alt="Stats screen: data used per provider, live speed, connected time and speed tests" width="170"></td>
@@ -199,12 +199,12 @@ and Amnezia backups aren't supported.
    connect and allow the VPN when Android asks. With Tailscale on its own, open Settings, then Tailscale, and tap
    Sign in with your browser (it connects first) or Sign in with an auth key. With NetBird on its own, open Settings,
    then NetBird, and sign in with your browser or a setup key.
-5. To send some apps somewhere else, tap +, then Route, and choose another country or server. Open the Apps tab
+5. To send some apps somewhere else, tap +, then Route, and choose another country or server. Open the Rules tab
    and tap Show my apps (the list stays on your phone). Then tap an app and pick its route. Pick Direct for apps
    that should not use the VPN at all, like a banking app, or Block for an app that should get no internet connection.
    Tap **How this app connects** to see the saved choice and, while connected, which rule applies to a new
    internet connection and how the last route check went.
-6. To route a website, switch the Apps tab to Websites, tap +, type its address and pick a route. It applies in
+6. To route a website, switch the Rules tab to Websites, tap +, type its address and pick a route. It applies in
    the apps that go through unbraid and look names up through it.
 
 Each release lists the APK's SHA-256 checksum and the fingerprint of the signing certificate, two ways to check that
@@ -246,9 +246,9 @@ same place. unbraid lets you choose an exit for each app, and those exits can co
 
 ### Can I route a website and not a whole app?
 
-Yes. On the Apps tab, the Websites list gives an address its own route, Direct or Block, and that beats the route
+Yes. On the Rules tab, the Websites list gives an address its own route, Direct or Block, and that beats the route
 of the app that opens it. A rule covers the address and everything under it (example.com and www.example.com); a
-service that uses other addresses needs each one added. *Import list* adds a whole block list in one go, up to 5,000
+service that uses other addresses needs each one added. *Import websites list* adds a whole block list in one go, up to 5,000
 websites in a profile.
 
 unbraid knows a website by the name the app looks up, so the rule does not reach apps that Android keeps outside the
@@ -270,7 +270,10 @@ one can't read settings or a backup with such a rule.
 
 ### Can I use geosite and geoip lists, or the rules of another app?
 
-Yes. On the Apps tab, **Lists** holds rules for whole lists, checked from the top: the first match wins. Your own
+Yes. On the Rules tab, **Lists** holds rules for whole lists, checked from the top: the first match wins.
+Lists that go to the same route stand together in a block: hold a list and drag it to change its place there, and open
+a list and choose *Put this block first* to let its route win. A mixed order can show a route twice, until you tap *Group
+lists by route*. Your own
 website rules come before them, and the route of the app after them. As with websites, they work in apps that go
 through unbraid, and a blocked app stays blocked.
 
@@ -278,7 +281,7 @@ through unbraid, and a blocked app stays blocked.
   you need and choose where it goes. The lists come from their publishers on GitHub, through a route you choose, never
   beside the VPN. If nothing uses that route yet, unbraid connects it just for the download. They can be updated once a
   day.
-- **Type or import** takes names and addresses of your own, the address of a list, and rules from other apps: the
+- **Add your own list** takes names and addresses of your own, the address of a list, and rules from other apps: the
   routing part of a v2rayNG, Hiddify, Clash, sing-box or Happ setup, a sing-box `.srs` or JSON rule set, and
   `geosite.dat` or `geoip.dat` with the categories you pick. You see every rule before it is added, with what is left
   out and why. A name with conditions that unbraid can't check is left out, not widened.
@@ -541,7 +544,7 @@ Only the default route, the routes your apps and websites use, and the routes th
 connected. A spare server is connected only when a route switches to it.
 
 A restored app assignment waits up to 30 days for the matching signed app to be installed. An app installed later
-follows the default until you choose a route for it in Apps. With a Direct default, its traffic still passes through
+follows the default until you choose a route for it in Rules. With a Direct default, its traffic still passes through
 unbraid. An expired Direct assignment cannot put it outside the VPN.
 
 A website rule matches the name unbraid itself answered with a fake address, never a name read from the connection,

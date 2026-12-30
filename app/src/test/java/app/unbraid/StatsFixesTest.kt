@@ -8,6 +8,7 @@ import app.unbraid.stats.SpeedTest
 import app.unbraid.stats.Stats
 import app.unbraid.ui.Period
 import app.unbraid.ui.appLabel
+import app.unbraid.ui.rowLabel
 import app.unbraid.ui.range
 import app.unbraid.ui.rangeLabel
 import app.unbraid.ui.dataSummary
@@ -291,6 +292,10 @@ class StatsFixesTest {
         assertEquals("Spotify", appLabel("com.spotify.music", "Spotify", saved))
         assertEquals("Removed app (Spotify)", appLabel("com.spotify.music", null, saved))
         assertEquals("Removed app", appLabel("com.spotify.music", null, null)) // never "music"
+        assertEquals("Spotify" to "Removed app", rowLabel("com.spotify.music", "Removed app (Spotify)")) // its name survives a narrow row
+        assertEquals("Files (beta)" to "Removed app", rowLabel("a.b", "Removed app (Files (beta))"))
+        assertEquals("Removed app" to null, rowLabel("a.b", "Removed app"))
+        assertEquals("Spotify" to null, rowLabel("com.spotify.music", "Spotify"))
         assertEquals("Other system traffic", appLabel(Stats.OTHER, null, null))
         assertEquals("Unknown app", appLabel("?", null, null))
         assertEquals("Mail and others", appLabel("a.mail", "Mail", Stats.AppName("Mail", true)))

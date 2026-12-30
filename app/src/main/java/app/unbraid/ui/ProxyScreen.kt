@@ -235,7 +235,7 @@ internal fun directLine(label: String, direct: ProxyDirect) = when (direct) {
 /** What becomes of the proxy app's own traffic, in words: [direct] is what saving does. */
 internal fun directText(s: app.unbraid.data.Setup, pkg: String, label: String, direct: ProxyDirect): String = when (direct) {
     ProxyDirect.Already -> "$label goes Direct, so its traffic never loops."
-    is ProxyDirect.Refuse -> "$label needs Direct to work, and isn't changed here because ${direct.reason}. Set it in Apps."
+    is ProxyDirect.Refuse -> "$label needs Direct to work, and isn't changed here because ${direct.reason}. Set it in Rules."
     is ProxyDirect.Grant -> {
         val via = s.route(direct.from)?.name
         val filter = if (direct.filterChanges) " or the DNS filter" else ""

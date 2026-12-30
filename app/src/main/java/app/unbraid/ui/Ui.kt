@@ -2,6 +2,7 @@
 
 package app.unbraid.ui
 
+import app.unbraid.data.reordered
 import kotlinx.coroutines.isActive
 
 import androidx.core.content.edit
@@ -248,7 +249,7 @@ internal fun Setup.proxyDirect(profileName: String?, app: AppInfo, sharedUid: Bo
     if (route == BLOCK) return ProxyDirect.Refuse("it is on Block")
     if (app.identity == null) return ProxyDirect.Refuse("Android couldn't verify it")
     if (route != null && (deadline(p, app.pkg) != null || !app.identity.accepts(p.appSigners[app.pkg])))
-        return ProxyDirect.Refuse("its saved route is waiting for your choice in Apps")
+        return ProxyDirect.Refuse("its saved route is waiting for your choice in Rules")
     if (sharedUid) return ProxyDirect.Refuse("it shares its Android user ID with another app")
     val filterChanges = prefs.filter.through(app.pkg)
     if (filterChanges && others.any { it.apps[app.pkg] == DIRECT })
@@ -1859,7 +1860,7 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
     }
 
     private fun needsDirect(pkg: String, profile: String?) = (apps.value.firstOrNull { it.pkg == pkg }?.label ?: "The proxy app") +
-        " must be on Direct, without the DNS filter, while its proxy is the default route" + (if (profile == null) "" else " of $profile") + ". Set it in Apps, or choose another default first."
+        " must be on Direct, without the DNS filter, while its proxy is the default route" + (if (profile == null) "" else " of $profile") + ". Set it in Rules, or choose another default first."
 
 
     /** [f] on the profile being viewed when it isn't the one in use (nothing connects, no limit to check), else live and guarded. */
@@ -2138,6 +2139,10 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
 
     /** Changes the list rules of the profile being viewed. */
     internal fun editRules(f: (List<ListRule>) -> List<ListRule>) = editRoutes { p -> p.copy(rules = f(p.rules)) }
+    /** Saves the order a rule was dragged to, only while [profile] is still the one the rules are changed for and they stand as they did [before]. */
+    internal fun orderRules(profile: String?, before: List<ListRule>, order: List<String>) {
+        if (appProfile() == profile) editRules { it.reordered(before, order) }
+    }
     internal fun editList(id: String, f: (RuleList) -> RuleList) = store.edit { s -> s.copy(lists = s.lists.map { if (it.id == id) f(it) else it }) }
     internal fun renameList(id: String, name: String) {
         val n = name.trim()

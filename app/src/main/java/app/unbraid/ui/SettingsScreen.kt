@@ -414,19 +414,16 @@ internal fun disguiseLabel(mode: String?) = when (mode) {
     else -> null
 }
 
-/** [rise]: the first rows' index on a page that plays the first-load reveal (the hub), or null. */
-private fun LazyListScope.group(title: String?, items: List<Item>, rise: Pair<Boolean, Int>? = null, info: Info? = null) {
+private fun LazyListScope.group(title: String?, items: List<Item>, info: Info? = null) {
     item { if (title != null) SectionLabel(title, tall = info != null, trailing = info?.let { { InfoTap(it) } }) else Gap(16.dp) }
     items.forEachIndexed { i, r ->
         item {
-          Rise("settings", if (rise == null) 99 else rise.second + i, rise?.first == true) {
             GroupRow(
                 i, items.size, r.title, r.sub, if (r.danger) Ink.bad else if (r.cta) Ink.accent else Ink.text, r.onClick, checked = r.checked, selected = r.selected,
                 leading = r.icon?.let { ic -> { Box(Modifier.size(40.dp).clip(RoundedCornerShape(14.dp)).background(Ink.surfaceTop), Alignment.Center) { Icon(ic, null, Modifier.size(22.dp), tint = Ink.text) } } },
                 trailing = r.trailing, modifier = (r.anchor?.let { tourAnchor(it) } ?: Modifier).then(r.state?.let { st -> Modifier.semantics { stateDescription = st } } ?: Modifier),
                 titleStyle = if (r.mono) Type.body.copy(fontFamily = Mono) else Type.body, info = r.info,
             )
-          }
         }
     }
 }
@@ -677,7 +674,6 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
     // A key's setup minute ends while Providers & servers may stay open.
     var tick by remember { mutableStateOf(0) }
     LaunchedEffect(accounts, page) { while (page == "providers" && app.unbraid.data.Providers.settingUp().isNotEmpty()) { delay(5_000); tick++ } }
-    val play = firstShow("settings") // the hub's first rows rise in once per session, as on Routes and Stats
     val motion = androidx.compose.material3.MaterialTheme.motionScheme
     AnimatedContent(page, transitionSpec = { fadeIn(motion.fastEffectsSpec()) togetherWith fadeOut(motion.fastEffectsSpec()) }, label = "settings") { p ->
         when {
@@ -687,7 +683,11 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                 Screen(state = hub, scrollHeader = shortScreen(), overline = "Version ${BuildConfig.VERSION_NAME}", title = "Settings", sub = "", action = { Wordmark() }) {
                     notice(ui, notice)
                     val names = signedIn.map { it.name.removeSuffix(" VPN") }
-                    group("Connections", rise = play to 0, items = listOf(
+                    // Only the build that may link to donations has the address.
+                    Tips.sponsors?.let { url ->
+                        group(null, listOf(Item("Donate", "$APP is free and made by one person", { context.openUrl(url) }, icon = Icons.heart) { Icon(Icons.external, null, Modifier.size(20.dp), tint = Ink.dim) }))
+                    }
+                    group("Connections", items = listOf(
                         Item("Providers & servers", listOfNotNull(
                             (names.take(2).joinToString(", ") + if (names.size > 2) " +${names.size - 2}" else "").ifEmpty { "No provider yet" },
                             setup.servers.size.takeIf { it > 0 }?.let { "$it ${if (it == 1) "server" else "servers"}" },
@@ -714,7 +714,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                         },
                         Item("Wi-Fi Calling", wifiCallingSummary(prefs.callingNames), { go("wificalling") }, icon = Icons.phone) { Chevron() },
                     ))
-                    group("Safety", rise = play to 3, items = listOf(
+                    group("Safety", items = listOf(
                         // Not leak-proof: the one warning left once the reminders are off.
                         Item("VPN behaviour", when {
                             running && !(vpn.alwaysOn && vpn.lockdown) -> "Not leak-proof: apps go online when $APP is off"
@@ -1187,7 +1187,7 @@ fun SettingsScreen(ui: Ui, addProvider: () -> Unit, tour: () -> Unit, connect: (
                             { setFilter { it.copy(directApps = true) } }, selected = filter.directApps) { Radio(filter.directApps) },
                     ), info = DIRECT_DNS_INFO)
                     if (filter.directApps) note("Apps can see the VPN", SEEN_INFO)
-                    if (vpn.lockdown && running) note("Android keeps Direct apps in $APP", KEPT_IN_INFO) else caption("Each Direct app can be set on its own in Apps.")
+                    if (vpn.lockdown && running) note("Android keeps Direct apps in $APP", KEPT_IN_INFO) else caption("Each Direct app can be set on its own in Rules.")
                     filterDns.privateDns?.takeIf { !filter.directApps }?.let { host ->
                         group(null, listOf(Item("Private DNS for apps outside $APP", "Would change DNS for every app", info = otherDnsInfo(host), onClick = {
                             context.getSystemService(android.content.ClipboardManager::class.java)?.setPrimaryClip(android.content.ClipData.newPlainText("Private DNS", host))

@@ -197,10 +197,10 @@ internal fun emptySites(any: Boolean, query: String, filter: String?): Pair<Stri
     else -> "No websites match \"$query\"." to false
 }
 
-/** The lists of the Apps page. */
+/** The lists of the Rules page. */
 internal enum class Shelf { Apps, Websites, Lists }
 
-/** They stand as connected segments. A check marks the selected one, not the colour alone. */
+/** They stand as connected segments, the selected one in the accent colour. */
 @Composable
 internal fun Shelves(shelf: Shelf, onPick: (Shelf) -> Unit) =
     Row(Modifier.fillMaxWidth().padding(horizontal = Gutter, vertical = 4.dp).then(tourAnchor(TourStop.Websites)).selectableGroup(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -211,11 +211,8 @@ internal fun Shelves(shelf: Shelf, onPick: (Shelf) -> Unit) =
                 Modifier.weight(1f).heightIn(min = 48.dp).clip(segmentShape(i, Shelf.entries.size)).background(bg).selectable(on, role = Role.Tab) { onPick(s) }.padding(horizontal = 8.dp, vertical = 4.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                val style = wholeWords("Websites", Label, maxWidth - 24.dp) // the check and its gap
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (on) Icon(Icons.check, null, Modifier.size(18.dp), tint = Ink.accent)
-                    Text(s.name, style = style, color = if (on) Ink.accent else Ink.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
+                val style = wholeWords("Websites", Label, maxWidth)
+                Text(s.name, style = style, color = if (on) Ink.accent else Ink.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }
@@ -236,7 +233,7 @@ internal fun AddSiteBar(ui: Ui, setup: Setup, profile: String?, onAdd: () -> Uni
     ImportSiteSheet(ui, setup, profile) { ui.importDraft.siteList = null }
     if (!room) Text("This profile is full (${Sites.MAX_TEXT} websites). Remove one to add another.", style = Type.caption, color = Ink.dim, modifier = Modifier.padding(horizontal = Gutter))
     Row(Modifier.fillMaxWidth().padding(Gutter), horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End), verticalAlignment = Alignment.CenterVertically) {
-        Secondary("Import list", { ui.importDraft.siteList = "" })
+        Secondary("Import websites list", { ui.importDraft.siteList = "" })
         Box(
             Modifier.size(56.dp).clip(RoundedCornerShape(16.dp)).background(if (room) Ink.accent else Ink.surfaceHigh)
                 // Nothing to add at the limit: no button role and no tap for a control that could only do nothing.
@@ -299,14 +296,14 @@ private fun ImportSiteSheet(ui: Ui, setup: Setup, profile: String?, onDismiss: (
     val names = preview?.names.orEmpty()
     val room = Sites.MAX - setup.sites.size
     val problem = when {
-        target != profile -> "The profile changed. Reopen Import list to start again."
+        target != profile -> "The profile changed. Reopen Import websites list to start again."
         error != null -> error
         names.size > room -> "You can add ${siteCount(room)}. Shorten the list or remove websites first."
         else -> null
     }
     ModalBottomSheet(onDismiss, sheetState = fullSheet(), containerColor = Ink.surface, contentColor = Ink.text) {
         Column(Modifier.imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("Import list", style = Type.title.copy(fontSize = Type.headline.fontSize * 0.5f))
+            Text("Import websites list", style = Type.title.copy(fontSize = Type.headline.fontSize * 0.5f))
             if (setup.profiles.isNotEmpty()) Text(target?.let { "Profile: $it" } ?: "Current setup", style = Type.sub, color = Ink.dim)
             OutlinedTextField(
                 raw, {
@@ -370,10 +367,10 @@ private fun SiteRow(ui: Ui, site: String, setup: Setup, offered: List<Route>, ex
         Row(
             Modifier.fillMaxWidth().heightIn(min = 60.dp).tap(onToggle, if (expanded) "Close" else "Choose a route")
                 .semantics { stateDescription = state + if (expanded) ", open" else "" }.padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp),
+            verticalAlignment = closedCentre(expanded), horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Box(Modifier.size(40.dp).clip(RoundedCornerShape(14.dp)).background(Ink.surfaceTop), contentAlignment = Alignment.Center) { Icon(Icons.link, null, Modifier.size(22.dp), tint = Ink.text) }
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Column(Modifier.weight(1f).padding(vertical = 1.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 // A long name keeps both ends in view, which tell it apart; open, it shows whole. TalkBack always reads it whole.
                 val name = Sites.shown(site)
                 Text(if (expanded) name else shortName(name), style = Type.body, color = Ink.text, maxLines = if (expanded) Int.MAX_VALUE else 2, overflow = TextOverflow.Ellipsis,

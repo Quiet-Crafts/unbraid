@@ -69,6 +69,11 @@ internal fun Policy.plan(proxy: String?, family: String?): List<PlannedRow> {
     }
 }
 
+/** Who keeps [list], in a word or two: its publisher in the catalogue, else the site it is on. Null for one kept on this phone. */
+internal fun listFrom(list: RuleList): String? = list.url?.let { url ->
+    list.ref?.let(RuleCatalog::resolve)?.firstOrNull { it.url == url }?.family ?: hostOf(url)
+}
+
 /** The site a list comes from: its address can hold a secret, so only this much is shown. */
 internal fun hostOf(url: String) = runCatching { java.net.URI(url).host }.getOrNull() ?: "that address"
 
@@ -114,8 +119,8 @@ internal fun List<RuleList>.freeName(name: String): String {
 /**
  * These rules added to profile [name] ([Setup.editing]), in their order, after those it has. A list saved already under
  * the same address is used again, with what was downloaded now. A profile keeps one rule per list: where it has one, that
- * rule keeps its place and goes where the new one does. When that would change the order of the new ones, which decides
- * between them, all of them go to the end.
+ * rule goes where the new one does. Each joins the rules of its route ([joined]). When that would change the order of the
+ * new ones, which decides between them, all of them go to the end as they are.
  */
 internal fun Setup.withRules(name: String?, ready: List<ReadyRule>): Setup {
     var all = lists
@@ -133,7 +138,7 @@ internal fun Setup.withRules(name: String?, ready: List<ReadyRule>): Setup {
     val new = rules.filter { r -> r.on || rules.none { it.on && it.list == r.list } }.distinctBy { it.list }
     return copy(lists = all).editing(name) { p ->
         val fresh = new.filter { n -> n.on || p.rules.none { it.list == n.list } }
-        val inPlace = p.rules.map { r -> fresh.firstOrNull { it.list == r.list } ?: r } + fresh.filter { n -> p.rules.none { it.list == n.list } }
+        val inPlace = fresh.fold(p.rules) { all, n -> all.joined(n) }
         p.copy(rules = if (inPlace.filter { it in fresh } == fresh) inPlace else p.rules.filter { r -> fresh.none { it.list == r.list } } + fresh)
     }
 }
@@ -150,12 +155,72 @@ internal class Held(val text: ListText, private val terms: ListTerms) {
         RuleList(id, name, text.digest, terms.names, terms.ranges.size, terms.wide, url, ref, via, auto, etag, if (url == null) 0 else now, text.noResolve)
 }
 
-/** Rule [list] moved [by] places in the order they are checked; a move past either end changes nothing. */
-internal fun List<ListRule>.moved(list: String, by: Int): List<ListRule> {
-    val from = indexOfFirst { it.list == list }
-    val to = from + by
-    if (from < 0 || to !in indices) return this
-    return toMutableList().apply { add(to, removeAt(from)) }
+/** Rules next to each other that go to one route, from place [start] on: the page shows and numbers them as one block. [nth] = how many blocks of that route come before it. */
+internal class RuleBlock(val to: String, val start: Int, val nth: Int, val rules: List<ListRule>)
+
+/** The rules as blocks, in the order they are checked. Rules brought from another app can go to one route in two places: that is two blocks, as merging them would change which rule wins. */
+internal fun List<ListRule>.blocks(): List<RuleBlock> {
+    val out = mutableListOf<RuleBlock>()
+    var start = 0
+    while (start < size) {
+        val to = this[start].to
+        val rules = drop(start).takeWhile { it.to == to }
+        out += RuleBlock(to, start, out.count { it.to == to }, rules)
+        start += rules.size
+    }
+    return out
+}
+
+/** [rule] added as the last of its route's block, or as a new block at the end. A list that has a rule already keeps one, sent there. */
+internal fun List<ListRule>.joined(rule: ListRule): List<ListRule> {
+    if (any { it.list == rule.list }) return sentTo(rule.list, rule.to).map { if (it.list == rule.list) rule else it }
+    val last = indexOfLast { it.to == rule.to }
+    return if (last < 0) this + rule else take(last + 1) + rule + drop(last + 1)
+}
+
+/** Rule [list] sent to route [to]: it becomes the last of that route's block. With no such block it stays where it is, or comes right after the block it would split. */
+internal fun List<ListRule>.sentTo(list: String, to: String): List<ListRule> {
+    val rule = firstOrNull { it.list == list } ?: return this
+    if (rule.to == to) return this
+    val rest = this - rule
+    if (rest.any { it.to == to }) return rest.joined(rule.copy(to = to))
+    val block = blocks().first { rule in it.rules }
+    val edge = rule == block.rules.first() || rule == block.rules.last()
+    return if (edge) map { if (it == rule) rule.copy(to = to) else it }
+    else (block.start + block.rules.size - 1).let { rest.take(it) + rule.copy(to = to) + rest.drop(it) }
+}
+
+/** The whole block that holds rule [list] put before all others, so its route wins; already there, nothing changes. */
+internal fun List<ListRule>.blockFirst(list: String): List<ListRule> {
+    val block = blocks().firstOrNull { b -> b.rules.any { it.list == list } } ?: return this
+    return block.rules + (this - block.rules.toSet())
+}
+
+/** One block per route: each where its route comes first now, with its lists in the order they had. It can change which rule wins, so only on request. */
+internal fun List<ListRule>.grouped(): List<ListRule> = groupBy { it.to }.values.flatten()
+
+/** Rule [list] moved [by] places among the [shown] ones, in the order they are checked; a move past either end changes nothing. */
+internal fun List<ListRule>.moved(list: String, by: Int, shown: List<String> = map { it.list }): List<ListRule> {
+    val from = shown.indexOf(list)
+    return if (from < 0) this else inOrder(map { it.list }.dragged(shown, list, from + by))
+}
+
+/** These rules' lists in order, with [list] dragged to place [to] among the [shown] ones. The hidden ones stay where they are; back on its own place changes nothing. */
+internal fun List<String>.dragged(shown: List<String>, list: String, to: Int): List<String> {
+    if (to !in shown.indices || shown[to] == list || list !in this) return this
+    val at = indexOf(shown[to])
+    if (at < 0) return this
+    return toMutableList().apply { remove(list); add(at, list) }
+}
+
+/** The rules in [order], unless one was added, removed, moved or sent elsewhere since they stood as [before]: the order was chosen for rules that are gone. */
+internal fun List<ListRule>.reordered(before: List<ListRule>, order: List<String>): List<ListRule> =
+    if (map { it.list to it.to } == before.map { it.list to it.to }) inOrder(order) else this
+
+/** The rules in the order of [lists]. When a rule was added or removed meanwhile, that order is stale and nothing moves. */
+internal fun List<ListRule>.inOrder(lists: List<String>): List<ListRule> {
+    val byList = associateBy { it.list }
+    return if (lists.size == size && byList.keys == lists.toSet()) lists.map(byList::getValue) else this
 }
 
 internal val Terms.size get() = exact.size + suffix.size + under.size + keyword.size + regex.size + ip.size

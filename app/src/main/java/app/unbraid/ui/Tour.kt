@@ -357,7 +357,7 @@ fun VpnDisclosure(agree: () -> Unit, dismiss: () -> Unit) = InfoSheet(
 /** The installed-apps half, when the list is first asked for. */
 @Composable
 fun AppsDisclosure(agree: () -> Unit, dismiss: () -> Unit) = InfoSheet(
-    Icons.apps, "Before your apps appear", "Your installed apps", "Agree and continue", agree, dismiss, foot = "Not now keeps the list closed; Apps asks again.",
+    Icons.apps, "Before your apps appear", "Your installed apps", "Agree and continue", agree, dismiss, foot = "Not now keeps the list closed; Rules asks again.",
 ) {
     SheetLine(Icons.apps, "$APP reads the list of installed apps, only on this phone.")
     SheetLine(Icons.routes, "It needs the list to let you give each app its own route.")

@@ -3,6 +3,7 @@
 package app.unbraid.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -16,6 +17,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.DisposableEffect
 import app.unbraid.APP
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -92,6 +95,7 @@ import app.unbraid.data.Route
 import app.unbraid.data.Server
 import app.unbraid.data.Setup
 import app.unbraid.data.UDP443
+import app.unbraid.data.listFrom
 import app.unbraid.stats.SpeedTest
 import app.unbraid.vpn.AppExplanation
 import app.unbraid.vpn.AutoSwitch
@@ -99,6 +103,7 @@ import app.unbraid.vpn.Health
 import app.unbraid.vpn.UnbraidVpn
 import app.unbraid.vpn.VpnState
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 private fun Setup.codeOf(id: String) = route(id)?.code ?: "··"
@@ -106,7 +111,7 @@ private fun Setup.colorOf(id: String) = route(id)?.let { Ink.route(it.hue) } ?: 
 
 /** Said under an app's choices and on the Block sheet. */
 internal const val BLOCK_NOTE = "$APP blocks internet access only while connected."
-internal const val BLOCK_SHEET = "While $APP is connected, apps here have no internet. Websites here are blocked in apps that pass through $APP, only when it handles the name lookup. Paused or off, $APP blocks nothing. Assign them in Apps."
+internal const val BLOCK_SHEET = "While $APP is connected, apps here have no internet. Websites here are blocked in apps that pass through $APP, only when it handles the name lookup. Paused or off, $APP blocks nothing. Assign them in Rules."
 internal fun blockNote(text: String, inbound: Boolean, prefs: Prefs, lockdown: Boolean) = text +
     (if (prefs.lan && !prefs.blockLan && !lockdown) " Some local addresses may bypass this block." else "") +
     (if (inbound) " Some Tailscale devices may still connect. See Settings › Tailscale › $INBOUND_SWITCH." else "")
@@ -185,7 +190,7 @@ private fun directLockdown(who: String) =
     "With ‘Block connections without VPN’ on, $who can still see a VPN. $DIRECT_RULES"
 
 internal fun directSheetNote(lockdown: Boolean) =
-    (if (lockdown) directLockdown("apps here") else "Direct apps usually skip the VPN. Apps using the DNS filter stay in $APP. $DIRECT_RULES") + " Choose Direct in Apps."
+    (if (lockdown) directLockdown("apps here") else "Direct apps usually skip the VPN. Apps using the DNS filter stay in $APP. $DIRECT_RULES") + " Choose Direct in Rules."
 
 /** Only when the two Direct choices would put this app on different sides of the VPN. */
 internal fun directChoiceNote(routes: AppRoutes, app: AppInfo, lockdown: Boolean, sharedUid: Boolean): String? {
@@ -254,7 +259,6 @@ internal fun refusedSwitch(f: app.unbraid.vpn.Profiles.Refused) = switchFailedTe
 @Composable
 fun AppsScreen(ui: Ui, disclose: () -> Unit, openPicker: (String) -> Unit) {
     val disclosed by ui.disclosed.collectAsStateWithLifecycle()
-    val reveal = firstShow("apps")
     // The setup as the viewed profile routes it; its route list and prefs are the live ones.
     val routes by ui.appRoutes.collectAsStateWithLifecycle()
     val setup = routes.effective
@@ -276,13 +280,15 @@ fun AppsScreen(ui: Ui, disclose: () -> Unit, openPicker: (String) -> Unit) {
     var shelf by rememberSaveable { mutableStateOf(Shelf.Apps) }
     val sites = shelf == Shelf.Websites
     val lists = shelf == Shelf.Lists
-    var openRule by rememberSaveable(viewing) { mutableStateOf<String?>(null) }
+    var openRule by rememberSaveable(viewing, routes.profileName) { mutableStateOf<String?>(null) }
     var openList by rememberSaveable { mutableStateOf<String?>(null) }
     // The lists whose contents are on this phone; null while that is being looked up.
     val here by produceState<Set<String>?>(null, setup.lists) { value = withContext(Dispatchers.IO) { setup.lists.filter(app.unbraid.Unbraid.store.lists::has).mapTo(HashSet()) { it.id } } }
     var openSite by rememberSaveable(viewing) { mutableStateOf<String?>(null) }
     // The websites' own search and exit filter: the two lists work alike, each on what it lists.
     var siteQ by rememberSaveable { mutableStateOf("") }
+    var listQ by rememberSaveable { mutableStateOf("") }
+    var listFilter by rememberSaveable(viewing, routes.profileName) { mutableStateOf<String?>(null) }
     var siteFilter by rememberSaveable(viewing) { mutableStateOf<String?>(null) }
     // The profile it was opened for ("" = none): the sheet goes when another is in use.
     var addSite by rememberSaveable { mutableStateOf<String?>(null) }
@@ -301,9 +307,9 @@ fun AppsScreen(ui: Ui, disclose: () -> Unit, openPicker: (String) -> Unit) {
     @OptIn(ExperimentalLayoutApi::class) val typing = scrollControls && shelf == Shelf.Apps && WindowInsets.isImeVisible
     LaunchedEffect(typing) { if (typing) list.scrollToItem(0) }
     var land by remember(viewing) { mutableStateOf<String?>(null) }
-    // Tapping Apps again closes the open app and the exit filter; the search stays. With neither, it scrolls to the top.
+    // Tapping Rules again closes the open app and the exit filter; the search stays. With neither, it scrolls to the top.
     OnReselect(Tab.Apps) {
-        if (lists) { if (openRule != null) openRule = null else list.animateScrollToItem(0) }
+        if (lists) { if (openRule != null || listFilter != null) { openRule = null; listFilter = null } else list.animateScrollToItem(0) }
         else if (sites) { if (openSite != null || siteFilter != null) { openSite = null; siteFilter = null } else list.animateScrollToItem(0) }
         else if (open != null || filter != null) { open = null; openedAs = null; filter = null } else list.animateScrollToItem(0)
     }
@@ -335,6 +341,29 @@ fun AppsScreen(ui: Ui, disclose: () -> Unit, openPicker: (String) -> Unit) {
                 (query.isEmpty() || a.label.contains(query, true) || a.pkg.contains(query, true))
         }
     }
+    // A list just added must show: a search or filter still set from before would hide it, as if nothing was added.
+    val listIds = remember(setup) { (setup.lists.map { "list:" + it.id } + setup.rules.filter { it.list != UDP443 }.map { "rule:" + it.list }).toSet() }
+    var knownLists by remember(viewing, routes.profileName) { mutableStateOf(listIds) }
+    LaunchedEffect(listIds, viewing, routes.profileName) {
+        if ((listIds - knownLists).isNotEmpty()) { listQ = ""; listFilter = null }
+        knownLists = listIds
+    }
+    // Who keeps each list. The catalogue is read off the main thread, and only once a list came from it.
+    val listsFrom by produceState(emptyMap<String, String>(), setup.lists) {
+        value = withContext(Dispatchers.Default) { setup.lists.mapNotNull { l -> listFrom(l)?.let { l.id to it } }.toMap() }
+    }
+    val drag = remember(list, viewing, routes.profileName) { routes.profileName.let { profile -> ListDrag(list) { before, now -> ui.orderRules(profile, before, now) } } }
+    // Another profile's rules came up under the finger: the row it held goes back, and nothing is saved.
+    DisposableEffect(drag) { onDispose { drag.end(false) } }
+    // The dropped order stays on screen until it is saved, so the row doesn't jump back for a moment. A save that never comes gives way.
+    LaunchedEffect(drag, drag.list, setup.rules) {
+        val order = drag.order
+        if (drag.list == null && order != null) { if (setup.rules.map { it.list } != order) delay(1000); drag.clear() }
+    }
+    // Before the page is laid out with the new order, so nothing jumps in between.
+    SideEffect { if (lists) drag.landed(setup.rules, if (scrollControls) 1 else 0) }
+    // Held near an edge, the page scrolls under the finger.
+    LaunchedEffect(drag, drag.list) { while (drag.list != null) { withFrameNanos {}; drag.edge().takeIf { it != 0f }?.let { list.scrollBy(it) }; drag.settle() } }
     val visibleSites = remember(setup, siteQ, siteFilter) { siteSearch(setup, siteQ.trim(), siteFilter).second }
     var lastSiteRoute by remember(viewing) { mutableStateOf<Pair<String, String>?>(null) }
     val openSiteRoute = openSite?.let(setup.sites::get)
@@ -375,20 +404,25 @@ fun AppsScreen(ui: Ui, disclose: () -> Unit, openPicker: (String) -> Unit) {
             }
         }
         if (!typing) Shelves(shelf) { shelf = it }
-        if (sites) SearchField(siteQ, { siteQ = it }, "Search websites") else if (!lists) SearchField(q, { q = it }, "Search apps")
+        when (shelf) {
+            Shelf.Apps -> SearchField(q, { q = it }, "Search apps")
+            Shelf.Websites -> SearchField(siteQ, { siteQ = it }, "Search websites")
+            Shelf.Lists -> SearchField(listQ, { listQ = it }, "Search lists")
+        }
     }
     val listControls = @Composable {
-        // The same exits filter either list: the one in use is the open list's own.
-        val chosen = if (sites) siteFilter else filter
-        val choose = { id: String? -> if (sites) siteFilter = id else filter = id }
+        // The same exits filter each list: the one in use is the open list's own.
+        val chosen = when (shelf) { Shelf.Apps -> filter; Shelf.Websites -> siteFilter; Shelf.Lists -> listFilter }
+        val choose = { id: String? -> when (shelf) { Shelf.Apps -> filter = id; Shelf.Websites -> siteFilter = id; Shelf.Lists -> listFilter = id } }
+        val forApps = shelf == Shelf.Apps
         Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = Gutter, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilterChip("All", Ink.text, chosen == null) { choose(null) }
-            if (!sites && disclosed) FilterChip("$APP_RULES (${rules.size})", null, chosen == APP_RULES) {
+            if (forApps && disclosed) FilterChip("$APP_RULES (${rules.size})", null, chosen == APP_RULES) {
                 if (open?.let { it !in rules } == true) { open = null; openedAs = null }
                 choose(APP_RULES)
             }
             // Two routes with one country code (NordVPN NL, Mullvad NL) are told apart by provider.
-            val filterRoutes = if (sites) siteRoutes else offered
+            val filterRoutes = if (forApps) offered else siteRoutes
             filterRoutes.forEach { r ->
                 // Same code and source too (two WireGuard servers): the route's own name.
                 val label = when {
@@ -398,12 +432,12 @@ fun AppsScreen(ui: Ui, disclose: () -> Unit, openPicker: (String) -> Unit) {
                 }
                 FilterChip(label, Ink.route(r.hue), chosen == r.id) { choose(r.id) }
             }
-            if (!sites && setup.defaultRoute.isEmpty()) FilterChip("Not set", null, filter == "") { filter = "" }
+            if (forApps && setup.defaultRoute.isEmpty()) FilterChip("Not set", null, filter == "") { filter = "" }
             FilterChip("Direct", Ink.direct, chosen == DIRECT, direct = true) { choose(DIRECT) }
             FilterChip("Block", Ink.bad, chosen == BLOCK) { choose(BLOCK) }
         }
         // Keep the visibility control separate from the route filters.
-        if (!sites && disclosed) systemLine(system, showSystem)?.let { (text, action) ->
+        if (forApps && disclosed) systemLine(system, showSystem)?.let { (text, action) ->
             Row(Modifier.fillMaxWidth().padding(start = 24.dp, end = Gutter), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(if (showSystem) Icons.eye else Icons.eyeOff, null, Modifier.size(18.dp), tint = Ink.dim)
                 Text(text, style = Type.caption, color = Ink.dim, modifier = Modifier.weight(1f))
@@ -416,14 +450,14 @@ fun AppsScreen(ui: Ui, disclose: () -> Unit, openPicker: (String) -> Unit) {
     Screen(
         state = list,
         // Before the app list may be read its counts are unknown, not 0.
-        overline = if (disclosed) "${apps.size} installed" else "", title = if (typing) "" else "Apps",
+        overline = if (disclosed) "${apps.size} apps installed" else "", title = if (typing) "" else Tab.Apps.label,
         sub = listOfNotNull(if (disclosed) routes.appRuleSummary(rules) else null,
             setup.sites.size.takeIf { it > 0 }?.let { if (it == 1) "1 website" else "$it websites" },
             setup.rules.count { it.on && it.list != UDP443 }.takeIf { it > 0 }?.let { if (it == 1) "1 list" else "$it lists" }).joinToString(" · "),
         scrollHeader = scrollControls,
         search = {
             searchControls()
-            if (scrollControls && !typing && !lists) listControls()
+            if (scrollControls && !typing) listControls()
         },
         // Websites are added from the bar under their list, where Profiles has Add profile.
         bottom = {
@@ -442,7 +476,7 @@ fun AppsScreen(ui: Ui, disclose: () -> Unit, openPicker: (String) -> Unit) {
                 val (text, action) = refusedSwitch(f)
                 Notice(Icons.error, Ink.bad, text, action, dismiss = { ui.switchFailed.value = null }, live = true) { switchTo(f.to) }
             }
-            if (!scrollControls && !lists) listControls()
+            if (!scrollControls) listControls()
         },
     ) {
         if (sites) {
@@ -450,7 +484,7 @@ fun AppsScreen(ui: Ui, disclose: () -> Unit, openPicker: (String) -> Unit) {
             return@Screen
         }
         if (lists) {
-            lists(ui, setup, siteRoutes, here, openRule, { openRule = it }) { openList = it }
+            lists(ui, setup, siteRoutes, here, listsFrom, listQ.trim(), listFilter, { listFilter = null }, drag, openRule, { openRule = it }) { openList = it }
             return@Screen
         }
         if (!disclosed) item("disclose") {
@@ -473,14 +507,12 @@ fun AppsScreen(ui: Ui, disclose: () -> Unit, openPicker: (String) -> Unit) {
         itemsIndexed(shown, key = { _, a -> a.pkg }) { i, a ->
             // Regrouping slides rows to their new place instead of jumping.
             Box(Modifier.animateItem(fadeInSpec = null, placementSpec = motion.defaultSpatialSpec(), fadeOutSpec = null).then(if (i == 0) tourAnchor(TourStop.AppsList) else Modifier)) {
-                Rise("apps", i, reveal) {
-                    val expanded = open == a.pkg
-                    AppRow(ui, a, routes, offered, byUid[a.uid].orEmpty().filter { it.pkg != a.pkg },
-                        labels.getValue(routes.saved.routeOf(a.pkg)), showAppPackage(a, expanded, duplicates, query), expanded, onToggle = {
-                            if (open == a.pkg) { if (openedAs != setup.routeOf(a.pkg)) land = a.pkg; open = null; openedAs = null }
-                            else { open = a.pkg; openedAs = setup.routeOf(a.pkg) }
-                        }, openPicker, draft = viewing != null && viewing != setup.profile, lockdown = lockdown, explain = { explain = explaining })
-                }
+                val expanded = open == a.pkg
+                AppRow(ui, a, routes, offered, byUid[a.uid].orEmpty().filter { it.pkg != a.pkg },
+                    labels.getValue(routes.saved.routeOf(a.pkg)), showAppPackage(a, expanded, duplicates, query), expanded, onToggle = {
+                        if (open == a.pkg) { if (openedAs != setup.routeOf(a.pkg)) land = a.pkg; open = null; openedAs = null }
+                        else { open = a.pkg; openedAs = setup.routeOf(a.pkg) }
+                    }, openPicker, draft = viewing != null && viewing != setup.profile, lockdown = lockdown, explain = { explain = explaining })
             }
         }
     }
@@ -511,8 +543,7 @@ private fun FilterChip(label: String, dot: Color?, on: Boolean, direct: Boolean 
             Modifier.heightIn(min = 36.dp).clip(shape).background(bg).border(1.dp, edge, shape).padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp),
         ) {
-            if (on) Icon(Icons.check, null, Modifier.size(16.dp), tint = Ink.text)
-            else if (direct) Icon(Icons.direct, null, Modifier.size(14.dp), tint = Ink.direct)
+            if (direct) Icon(Icons.direct, null, Modifier.size(14.dp), tint = Ink.direct)
             else dot?.let { Box(Modifier.size(8.dp).clip(CircleShape).background(it)) }
             Text(label, style = Type.sub.copy(fontWeight = FontWeight.Medium), color = if (on) Ink.text else Ink.dim, maxLines = 1)
         }
@@ -541,10 +572,10 @@ private fun AppRow(ui: Ui, a: AppInfo, routes: AppRoutes, offered: List<app.unbr
         Row(
             Modifier.fillMaxWidth().heightIn(min = 60.dp).tap(onToggle, if (expanded) "Close" else "Choose a route")
                 .semantics { stateDescription = state + if (expanded) ", open" else "" }.padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp),
+            verticalAlignment = closedCentre(expanded), horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             AppIcon(ui, a.pkg, a.label)
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Column(Modifier.weight(1f).padding(vertical = 1.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(a.label, style = Type.body, color = Ink.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 // The row already announces the choice, including when the package takes its place.
                 if (held || !showPackage) Text(appRowChoice(routes, a.pkg, destination), modifier = Modifier.clearAndSetSemantics {},

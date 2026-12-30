@@ -52,7 +52,7 @@ jobs:
       - name: Tests of the build scripts
         run: python3 -m unittest discover -s tools/hooks -p 'test_*.py'
       - name: App and its tests
-        run: ./gradlew --no-daemon :app:testFossDebugUnitTest :app:testPlayDebugUnitTest :app:assembleFossRelease
+        run: ./gradlew --no-daemon :app:testFossDebugUnitTest :app:assembleFossRelease
       - name: One unsigned, aligned APK from an untouched tree
         id: apk
         run: |

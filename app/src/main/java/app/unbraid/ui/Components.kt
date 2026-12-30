@@ -1,6 +1,8 @@
 package app.unbraid.ui
 
 import app.unbraid.WORDMARK
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.material3.ripple
@@ -101,6 +103,26 @@ val Gutter = 16.dp
  */
 internal fun wordScale(widest: Float, available: Float, floor: Float): Float =
     if (widest <= 0f || available <= 0f || widest <= available) 1f else maxOf(floor, available * 0.98f / widest)
+
+/**
+ * Centres what stands beside a row's text, on the height the row has while closed. Opened, the text gets more lines, and
+ * a number or icon centred on all of them would move down under the finger.
+ * Two lines of text and 1 dp on either side are as high as a 40 dp icon, so the text stays put as well.
+ */
+internal class ClosedCentre(closed: Int = 0) : Alignment.Vertical {
+    var open = false
+    var closed = closed
+        private set
+    override fun align(size: Int, space: Int): Int {
+        if (!open) closed = space
+        return ((if (closed in 1..space) closed else space) - size).coerceAtLeast(0) / 2
+    }
+}
+
+@Composable
+internal fun closedCentre(open: Boolean): Alignment.Vertical =
+    // Saved with the row: scrolled away and back while open, it would not know its closed height.
+    rememberSaveable(saver = Saver({ it.closed }, { ClosedCentre(it) })) { ClosedCentre() }.also { it.open = open }
 
 /**
  * [style] shrunk just enough that the widest word of [text] fits on one line of [maxWidth], down to [floor] of its size:
@@ -213,7 +235,7 @@ fun SearchField(value: String, onChange: (String) -> Unit, placeholder: String) 
 
 // ---------------------------------------------------------------------------------------------
 
-enum class Tab(val label: String, val icon: ImageVector) { Routes("Routes", Icons.routes), Apps("Apps", Icons.apps), Stats("Stats", Icons.stats), Settings("Settings", Icons.sliders) }
+enum class Tab(val label: String, val icon: ImageVector) { Routes("Routes", Icons.routes), Apps("Rules", Icons.apps), Stats("Stats", Icons.stats), Settings("Settings", Icons.sliders) }
 
 /** A tap on the tab already shown: its screen goes back to its main page, or a main page scrolls to the top. */
 val reselected = MutableSharedFlow<Tab>(extraBufferCapacity = 1)
@@ -459,6 +481,7 @@ object Icons {
     val dropDown = symbol("dropDown", "M459-381 314-526q-3-3-4.5-6.5T308-540q0-8 5.5-14t14.5-6h304q9 0 14.5 6t5.5 14q0 2-6 14L501-381q-5 5-10 7t-11 2q-6 0-11-2t-10-7Z")
     val add = symbol("plus", "M440-440H240q-17 0-28.5-11.5T200-480q0-17 11.5-28.5T240-520h200v-200q0-17 11.5-28.5T480-760q17 0 28.5 11.5T520-720v200h200q17 0 28.5 11.5T760-480q0 17-11.5 28.5T720-440H520v200q0 17-11.5 28.5T480-200q-17 0-28.5-11.5T440-240v-200Z")
     val bolt = symbol("bolt", "M360-360H236q-24 0-35.5-21.5T203-423l299-430q10-14 26-19.5t33 .5q17 6 25 21t6 32l-32 259h155q26 0 36.5 23t-6.5 43L416-100q-11 13-27 17t-31-3q-15-7-23.5-21.5T328-139l32-221Z")
+    val heart = symbol("heart", "M480-106l-58-52.8C216-345.6 80-468.8 80-620 80-743.2 176.8-840 300-840c69.6 0 136.4 32.4 180 83.6C523.6-807.6 590.4-840 660-840 783.2-840 880-743.2 880-620c0 151.2-136 274.4-342 461.6L480-106Z")
     val star = symbol("star", "m354-287 126-76 126 77-33-144 111-96-146-13-58-136-58 135-146 13 111 97-33 143Zm126 18L314-169q-11 7-23 6t-21-8q-9-7-14-17.5t-2-23.5l44-189-147-127q-10-9-12.5-20.5T140-571q4-11 12-18t22-9l194-17 75-178q5-12 15.5-18t21.5-6q11 0 21.5 6t15.5 18l75 178 194 17q14 2 22 9t12 18q4 11 1.5 22.5T809-528L662-401l44 189q3 13-2 23.5T690-171q-9 7-21 8t-23-6L480-269Zm0-201Z")
     val starFilled = symbol("starFilled", "M480-269 314-169q-11 7-23 6t-21-8q-9-7-14-17.5t-2-23.5l44-189-147-127q-10-9-12.5-20.5T140-571q4-11 12-18t22-9l194-17 75-178q5-12 15.5-18t21.5-6q11 0 21.5 6t15.5 18l75 178 194 17q14 2 22 9t12 18q4 11 1.5 22.5T809-528L662-401l44 189q3 13-2 23.5T690-171q-9 7-21 8t-23-6L480-269Z")
     val home = symbol("home", "M240-200h120v-200q0-17 11.5-28.5T400-440h160q17 0 28.5 11.5T600-400v200h120v-360L480-740 240-560v360Zm-80 0v-360q0-19 8.5-36t23.5-28l240-180q21-16 48-16t48 16l240 180q15 11 23.5 28t8.5 36v360q0 33-23.5 56.5T720-120H560q-17 0-28.5-11.5T520-160v-200h-80v200q0 17-11.5 28.5T400-120H240q-33 0-56.5-23.5T160-200Zm320-270Z")

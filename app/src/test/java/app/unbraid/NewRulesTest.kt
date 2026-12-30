@@ -1,11 +1,21 @@
 package app.unbraid
 
 import app.unbraid.data.*
+import app.unbraid.data.RuleCatalog
+import app.unbraid.data.RuleList
+import app.unbraid.data.listFrom
 import app.unbraid.ui.AppRoutes
 import app.unbraid.ui.Pasted
 import app.unbraid.ui.usesList
 import app.unbraid.ui.catalogue
+import app.unbraid.ui.ClosedCentre
+import app.unbraid.ui.Slot
+import app.unbraid.ui.listItem
+import app.unbraid.ui.edgePull
+import app.unbraid.ui.emptyLists
 import app.unbraid.ui.pasted
+import app.unbraid.ui.shownLists
+import app.unbraid.ui.tradePlace
 import app.unbraid.vpn.ListUpdate
 import org.junit.Assert.*
 import org.junit.Test
@@ -24,6 +34,25 @@ class NewRulesTest {
         assertTrue(routes.usesList("live-only"))
         assertTrue(routes.usesList("saved-only"))
         assertFalse(routes.usesList("unused"))
+    }
+
+    /** Search on the Lists page: by name, in any case, and a rule keeps its number in the whole order. */
+    @Test fun searchingListsKeepsEachRulesPlace() {
+        val s = Setup(lists = listOf(kept("Ads", "a"), kept("YouTube", "b"), kept("My ads", "c")), rules = listOf(ListRule("YouTube", DIRECT), ListRule("Ads", BLOCK)))
+        val all = shownLists(s, "")
+        assertEquals(listOf(0 to "YouTube", 1 to "Ads"), all.rules.map { it.index to it.value.list })
+        assertEquals(listOf("My ads"), all.unused.map { it.id })
+        assertTrue(all.quic)
+        val ads = shownLists(s, "ADS")
+        assertEquals(listOf(1 to "Ads"), ads.rules.map { it.index to it.value.list })
+        assertEquals(listOf("My ads"), ads.unused.map { it.id })
+        assertFalse(ads.quic)
+        assertTrue(shownLists(s, "nothing").none)
+        assertTrue(shownLists(s, "quic").quic)
+        // Once it is a rule it is found as one, not offered again.
+        val quic = shownLists(s.copy(rules = s.rules + ListRule(UDP443, BLOCK)), "quic")
+        assertEquals(listOf(2), quic.rules.map { it.index })
+        assertFalse(quic.quic)
     }
 
     @Test fun whatWasPastedIsToldApart() {
@@ -96,8 +125,8 @@ class NewRulesTest {
         // The list under the same address keeps its id and takes what was just downloaded. Its rule left its place: there it would come before "b", which the import has above it.
         assertEquals(listOf("a" to again.digest, "b" to b.digest), out.lists.map { it.id to it.digest })
         assertEquals(listOf(ListRule("z", BLOCK), ListRule("b", DIRECT), ListRule(UDP443, BLOCK), ListRule("a", DIRECT)), out.rules)
-        // With the order kept either way, it stays where it was and goes where the new one does.
-        assertEquals(listOf(ListRule("a", DIRECT), ListRule("z", BLOCK), ListRule("b", DIRECT)), s.withRules(null, listOf(ready(again), ready(b))).rules)
+        // With the order kept either way, it stays where it was and goes where the new one does; the next one joins it there.
+        assertEquals(listOf(ListRule("a", DIRECT), ListRule("b", DIRECT), ListRule("z", BLOCK)), s.withRules(null, listOf(ready(again), ready(b))).rules)
     }
 
     @Test fun aRuleThatIsOffNeverStandsInForOneThatIsOn() {
@@ -159,6 +188,161 @@ class NewRulesTest {
         fun rules(n: Int) = List(n) { NewRule("list $it", BLOCK, url = "https://example.com/$it") }
         assertNull(Setup().noRoom(null, rules(3)))
         assertNotNull(Setup().noRoom(null, rules(Lists.MAX + 1)))
+    }
+
+    /** Held and dragged: the order becomes what is on screen, and what a search or filter hides keeps its place around it. */
+    @Test fun aDraggedListTakesThePlaceItIsDroppedOn() {
+        val all = listOf("a", "x", "b", "c")
+        assertEquals(listOf("x", "b", "c", "a"), all.dragged(all, "a", 3))
+        assertEquals(listOf("c", "a", "x", "b"), all.dragged(all, "c", 0))
+        assertEquals(listOf("a", "b", "x", "c"), all.dragged(all, "b", 1))
+        // "x" is hidden. Dragged away and back again, nothing changed.
+        val shown = listOf("a", "b", "c")
+        assertEquals(listOf("x", "b", "a", "c"), all.dragged(shown, "a", 1))
+        assertEquals(all, all.dragged(shown, "a", 0))
+        assertEquals(all, all.dragged(shown, "a", 9))
+        assertEquals(all, all.dragged(shown, "gone", 1))
+    }
+
+    /** Only the order is saved: a rule keeps its route and whether it is on, and one added or removed meanwhile makes the order stale. */
+    @Test fun aDroppedOrderKeepsEachRuleAsItIs() {
+        val rules = listOf(ListRule("a", DIRECT), ListRule("b", BLOCK, on = false), ListRule("c", "nl"))
+        assertEquals(listOf(rules[2], rules[0], rules[1]), rules.inOrder(listOf("c", "a", "b")))
+        assertEquals(rules, rules.inOrder(listOf("b", "a")))
+        assertEquals(rules, rules.inOrder(listOf("b", "a", "gone")))
+        assertEquals(rules, rules.inOrder(listOf("a", "a", "b")))
+    }
+
+    /** Lists of one name are told apart by who keeps them, on the page and in its search. */
+    @Test fun aListSaysWhoKeepsIt() {
+        val it = RuleCatalog.resolve("geoip:it")
+        assertTrue(it.map { e -> e.family }.distinct().size > 1)
+        val lists = it.mapIndexed { i, e -> RuleList("l$i", "geoip:it ${i + 1}", "d$i", url = e.url, ref = e.reference) }
+        assertEquals(it.map { e -> e.family }, lists.map(::listFrom))
+        assertEquals("example.com", listFrom(RuleList("x", "Mine", "d", url = "https://example.com/list.txt?key=secret")))
+        assertNull(listFrom(RuleList("x", "Typed", "d")))
+        val s = Setup(lists = lists, rules = lists.map { l -> ListRule(l.id, DIRECT) })
+        val from = lists.associate { l -> l.id to listFrom(l)!! }
+        assertEquals(listOf("l0"), shownLists(s, it.first().family.uppercase(), from = from).rules.map { r -> r.value.list })
+    }
+
+    private fun rules(text: String) = text.split(" ").map { ListRule(it.substringBefore(":"), it.substringAfter(":")) }
+
+    /** A drop made while a rule was changed elsewhere must not save an order across two routes. */
+    @Test fun aDropIsLeftOutWhenTheRulesChangedMeanwhile() {
+        val before = rules("a:it b:it c:nl")
+        assertEquals(rules("b:it a:it c:nl"), before.reordered(before, listOf("b", "a", "c")))
+        for (now in listOf("a:it b:nl c:nl", "c:nl a:it b:it", "a:it b:it", "a:it b:it c:nl d:nl")) assertEquals(rules(now), rules(now).reordered(before, listOf("b", "a", "c")))
+        val off = before.map { it.copy(on = it.list != "a") }
+        assertEquals(listOf(true, false, true), off.reordered(before, listOf("b", "a", "c")).map { it.on })
+    }
+
+    /** Lists of one route stand together; an order brought from another app is never merged, as that would change which rule wins. */
+    @Test fun listsOfOneRouteAreOneBlock() {
+        fun shown(text: String) = rules(text).blocks().map { b -> "${b.to}${b.nth}@${b.start} " + b.rules.joinToString("") { it.list } }
+        assertEquals(listOf("it0@0 abc", "nl0@3 d"), shown("a:it b:it c:it d:nl"))
+        assertEquals(listOf("it0@0 a", "nl0@1 b", "it1@2 c"), shown("a:it b:nl c:it"))
+        assertEquals(0, emptyList<ListRule>().blocks().size)
+    }
+
+    @Test fun aNewListJoinsItsRoutesBlock() {
+        assertEquals(rules("a:it c:it b:nl"), rules("a:it b:nl").joined(ListRule("c", "it")))
+        assertEquals(rules("a:it b:nl c:de"), rules("a:it b:nl").joined(ListRule("c", "de")))
+        assertEquals(listOf(ListRule("b", "it", false)), rules("b:nl").joined(ListRule("b", "it", false)))
+    }
+
+    @Test fun aListSentElsewhereNeverSplitsABlock() {
+        assertEquals(rules("a:it c:it d:nl b:nl"), rules("a:it b:it c:it d:nl").sentTo("b", "nl"))
+        assertEquals(rules("a:it c:it b:de d:nl"), rules("a:it b:it c:it d:nl").sentTo("b", "de"))
+        assertEquals(rules("a:de b:it"), rules("a:it b:it").sentTo("a", "de"))
+        assertEquals(rules("a:it b:de"), rules("a:it b:it").sentTo("b", "de"))
+        assertEquals(rules("a:it b:it"), rules("a:it b:it").sentTo("b", "it"))
+        assertEquals(rules("a:it"), rules("a:it").sentTo("gone", "nl"))
+    }
+
+    @Test fun aBlockPutFirstKeepsItsOrder() {
+        val all = rules("a:it b:it c:nl d:nl e:de")
+        assertEquals(rules("c:nl d:nl a:it b:it e:de"), all.blockFirst("d"))
+        assertEquals(all, all.blockFirst("b"))
+        assertEquals(all, all.blockFirst("gone"))
+        // Of a route shown twice, only the block that was asked for.
+        assertEquals(rules("d:it a:it b:nl c:de"), rules("a:it b:nl c:de d:it").blockFirst("d"))
+    }
+
+    /** Counts the page's items as it lists them: the offer to group, a label per block, then its rows. */
+    @Test fun aMovedListIsFoundOnThePage() {
+        assertEquals(1, listItem(rules("a:it b:it"), "b"))
+        assertEquals(1, listItem(rules("a:it b:it c:nl"), "a"))
+        assertEquals(4, listItem(rules("a:it b:it c:nl"), "c"))
+        assertEquals(6, listItem(rules("a:it b:nl c:it"), "c"))
+        assertEquals(-1, listItem(rules("a:it"), "gone"))
+    }
+
+    @Test fun groupingKeepsTheOrderInsideEachRoute() {
+        assertEquals(rules("a:it c:it b:nl d:nl"), rules("a:it b:nl c:it d:nl").grouped())
+        assertEquals(rules("a:it b:nl"), rules("a:it b:nl").grouped())
+    }
+
+    /** The order an import has between its own rules decides which wins: it is kept, even as two blocks of one route. */
+    @Test fun anImportsMixedOrderIsKept() {
+        val ready = listOf("a" to DIRECT, "b" to BLOCK, "c" to DIRECT).map { (n, to) -> ready(kept(n, n), to) }
+        assertEquals(listOf(DIRECT, BLOCK, DIRECT), Setup().withRules(null, ready).rules.map { it.to })
+    }
+
+    /** The number beside a list stays where it was when the row opens and its text grows. */
+    @Test fun aRowsNumberStaysPutWhenItOpens() {
+        val centre = ClosedCentre()
+        assertEquals(2, centre.align(40, 44))
+        centre.open = true
+        assertEquals(2, centre.align(40, 90))
+        assertEquals(0, centre.align(90, 90)) // the text itself starts at the top
+        centre.open = false
+        assertEquals(20, centre.align(40, 80)) // larger text: centred on the new height
+        centre.open = true
+        assertEquals(20, centre.align(40, 160))
+        assertEquals(10, ClosedCentre().apply { open = true }.align(40, 60)) // open from the start
+    }
+
+    /** With a search or filter on, one tap on Move down passes the next row on screen, not a hidden one. */
+    @Test fun aMoveCountsTheRowsOnScreen() {
+        val rules = listOf("a", "x", "b").map { ListRule(it, DIRECT) }
+        assertEquals(listOf("x", "b", "a"), rules.moved("a", 1, listOf("a", "b")).map { it.list })
+        assertEquals(rules, rules.moved("b", 1, listOf("a", "b")))
+    }
+
+    @Test fun aHeldRowTradesPlacesOnlyWhereItWouldStay() {
+        val rows = listOf(Slot(0, 60), Slot(60, 60), Slot(120, 60))
+        assertNull(tradePlace(rows, 0, 20f, 60))
+        assertEquals(1, tradePlace(rows, 0, 31f, 60))
+        assertEquals(1, tradePlace(rows, 2, 85f, 60))
+        // Pulled far past either end it still takes that end, so its place never scrolls away from under the finger.
+        assertEquals(2, tradePlace(rows, 0, 900f, 60))
+        assertEquals(0, tradePlace(rows, 2, -900f, 60))
+        assertNull(tradePlace(rows, 2, 900f, 60))
+        // A neighbour twice as tall: once passed, the same finger must not trade it back.
+        val tall = listOf(Slot(0, 60), Slot(60, 120))
+        for (top in 0..200) if (tradePlace(tall, 0, top.toFloat(), 60) == 1) assertNull(tradePlace(listOf(Slot(0, 120), Slot(120, 60)), 1, top.toFloat(), 60))
+        assertEquals(1, tradePlace(tall, 0, 95f, 60))
+    }
+
+    /** A row cut off by the edge can be held still without the page running off with it. */
+    @Test fun thePageScrollsOnlyForARowPulledPastItsEdge() {
+        assertEquals(0f, edgePull(970f, 60, from = 970f, start = 0, end = 1000))
+        assertEquals(0f, edgePull(-20f, 60, from = -20f, start = 0, end = 1000))
+        assertEquals(0f, edgePull(960f, 60, from = 970f, start = 0, end = 1000))
+        assertTrue(edgePull(975f, 60, from = 970f, start = 0, end = 1000) > 0)
+        assertTrue(edgePull(-25f, 60, from = -20f, start = 0, end = 1000) < 0)
+        assertEquals(24f, edgePull(5000f, 60, from = 0f, start = 0, end = 1000))
+    }
+
+    @Test fun listsAreFilteredByWhereTheyGo() {
+        val s = Setup(lists = listOf(kept("Ads", "a"), kept("News", "b"), kept("Spare", "c")), rules = listOf(ListRule("News", DIRECT), ListRule("Ads", BLOCK)))
+        val blocked = shownLists(s, "", BLOCK)
+        assertEquals(listOf(1 to "Ads"), blocked.rules.map { it.index to it.value.list })
+        assertTrue(blocked.unused.isEmpty() && !blocked.quic)
+        assertTrue(shownLists(s, "news", BLOCK).none)
+        assertEquals("No lists on Block match \"news\".", emptyLists("news", "Block"))
+        assertEquals("No lists use Block.", emptyLists("", "Block"))
     }
 
     @Test fun aRuleMovesOnePlaceAndNeverPastTheEnd() {

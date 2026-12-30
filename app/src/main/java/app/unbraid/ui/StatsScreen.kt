@@ -220,9 +220,15 @@ internal fun appLabel(pkg: String, installed: String?, saved: Stats.AppName?): S
     pkg == "?" -> "Unknown app"
     pkg == Stats.OTHER -> "Other system traffic"
     installed != null -> if (saved?.shared == true) "$installed and others" else installed
-    saved != null -> "Removed app (${saved.name})"
-    else -> "Removed app"
+    saved != null -> "$REMOVED (${saved.name})"
+    else -> REMOVED
 }
+
+private const val REMOVED = "Removed app"
+
+/** An app's [label] as a row shows it: a removed app's name first, so a long one isn't cut to "Removed app (…", and what it is below. */
+internal fun rowLabel(pkg: String, label: String): Pair<String, String?> =
+    if (!pkg.startsWith(Stats.LIST) && label.startsWith("$REMOVED (")) label.removePrefix("$REMOVED (").removeSuffix(")") to REMOVED else label to null
 
 /** The spoken summary of a bar chart: per [unit] ("hour", "day"), the busiest column, the selected one and the sum. */
 internal fun dataSummary(unit: String, totals: List<Long>, selected: Int, format: (Long) -> String): String {
@@ -445,13 +451,11 @@ private fun PeriodPicker(p: Period, pick: (Period) -> Unit) = Row(
     Period.entries.forEachIndexed { i, x ->
         val on = x == p
         val shape = when (i) { 0 -> RoundedCornerShape(24.dp, 8.dp, 8.dp, 24.dp); Period.entries.lastIndex -> RoundedCornerShape(8.dp, 24.dp, 24.dp, 8.dp); else -> RoundedCornerShape(8.dp) }
-        androidx.compose.foundation.layout.FlowRow(
+        // The same look as the segments on Rules and the profiles on Routes.
+        Box(
             Modifier.weight(1f).heightIn(min = 48.dp).clip(shape).background(if (on) Ink.accentContainer else Ink.surfaceHigh).selectable(on, role = Role.RadioButton) { pick(x) },
-            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally), verticalArrangement = Arrangement.Center,
-        ) {
-            if (on) Icon(Icons.check, null, Modifier.align(Alignment.CenterVertically).size(18.dp), tint = Ink.text)
-            Text(x.label, style = Type.sub.copy(fontWeight = FontWeight.Medium), color = if (on) Ink.text else Ink.dim, modifier = Modifier.align(Alignment.CenterVertically))
-        }
+            contentAlignment = Alignment.Center,
+        ) { Text(x.label, style = Label, color = if (on) Ink.accent else Ink.text) }
     }
 }
 
@@ -572,8 +576,12 @@ private fun Hub(ui: Ui, v: View?, p: Period, recording: Boolean, periodPicker: L
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                 Ring(flowParts(v.byExit) { v.exits[it]?.color ?: Ink.faint }, "Share by route: " + exits.joinToString { (id, b) -> "${v.exits[id]?.name} ${bytesText(b.total)}" }, size = 56.dp, stroke = 8.dp)
                                 Column {
-                                    Num(flowCounts(v.apps.filter { it.second != DIRECT }.map { it.first }.distinct()), 26)
-                                    Text("into ${exits.size} ${if (exits.size == 1) "route" else "routes"}", style = Type.caption.copy(fontSize = 12.sp), color = Ink.dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    // The first count large, each other one on a small line of its own: together they are wider than the tile.
+                                    val counts = flowCounts(v.apps.filter { it.second != DIRECT }.map { it.first }.distinct())
+                                    Num(counts.take(1), if (counts.first().first.length > 2) 20 else 26) // "134 apps" on one line
+                                    (counts.drop(1).map { (n, kind) -> "$n $kind" } + "into ${exits.size} ${if (exits.size == 1) "route" else "routes"}").forEachIndexed { i, line ->
+                                        Text(line, style = Type.caption.copy(fontSize = 12.sp), color = if (i < counts.size - 1) Ink.text else Ink.dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
                                 }
                             }
                             // Of all the data, Direct included: the same total as the Usage tile's shares.
@@ -673,20 +681,27 @@ private fun Section(key: String, over: String, title: String, sub: String = "", 
         Screen(overline = over, title = title, sub = sub, navigation = { Back(back) }, scrollHeader = shortScreen(), content = { content(); item { Gap(24.dp) } })
     }
 
-/** A provider or route and its figures. The meter moves below the name before it can split a word. */
+/**
+ * An app, provider or route and its figures, which stay on the right: a long name gets at most [lines] lines and ends in
+ * dots. With large text there is no room for both, so the figures move below the name.
+ */
 @Composable
-private fun StatsRow(i: Int, n: Int, title: String, sub: String?, leading: (@Composable () -> Unit)? = null, trailing: @Composable () -> Unit) {
-    androidx.compose.foundation.layout.FlowRow(
-        Modifier.padding(horizontal = Gutter, vertical = 1.dp).fillMaxWidth().heightIn(min = 64.dp).clip(groupShape(i, n)).background(Ink.surface).padding(horizontal = 16.dp, vertical = 12.dp),
-        horizontalArrangement = Arrangement.SpaceBetween, verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
-    ) {
-        Row(Modifier.align(Alignment.CenterVertically).padding(end = 14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+private fun StatsRow(i: Int, n: Int, title: String, sub: String?, leading: (@Composable () -> Unit)? = null, lines: Int = 2, trailing: @Composable () -> Unit) {
+    val frame = Modifier.padding(horizontal = Gutter, vertical = 1.dp).fillMaxWidth().heightIn(min = 64.dp).clip(groupShape(i, n)).background(Ink.surface).padding(horizontal = 16.dp, vertical = 12.dp)
+    val named = @Composable { at: Modifier ->
+        Row(at.padding(end = 14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             leading?.invoke()
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(wordmarked(title), style = Type.body, color = Ink.text)
+                Text(wordmarked(title), style = Type.body, color = Ink.text, maxLines = lines, overflow = TextOverflow.Ellipsis)
                 sub?.let { Text(it, style = Type.caption, color = Ink.dim) }
             }
         }
+    }
+    if (LocalDensity.current.fontScale <= 1.3f) return Row(frame, verticalAlignment = Alignment.CenterVertically) { named(Modifier.weight(1f)); trailing() }
+    androidx.compose.foundation.layout.FlowRow(
+        frame, horizontalArrangement = Arrangement.SpaceBetween, verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
+    ) {
+        named(Modifier.align(Alignment.CenterVertically))
         Box(Modifier.align(Alignment.CenterVertically)) { trailing() }
     }
 }
@@ -840,16 +855,17 @@ private fun Flows(ui: Ui, v: View, p: Period, periodPicker: LazyListScope.() -> 
             Gap(10.dp)
         }
         val list = if (all) shown else shown.take(LIST)
-        items(list.size, key = { "app:" + list[it].first + list[it].second }) { i ->
+        items(list.size, key = { "app:" + list[it].first + " " + list[it].second }) { i ->
             val (pkg, exit, b) = list[i]
             val ex = v.exits[exit]
-            StatsRow(i, list.size, name(pkg), null, leading = {
+            val (title, sub) = rowLabel(pkg, name(pkg))
+            StatsRow(i, list.size, title, sub, lines = 1, leading = {
                 val listRule = pkg.startsWith(Stats.LIST)
                 if (listRule || pkg.startsWith(Stats.SITE)) Box(Modifier.size(32.dp).clip(RoundedCornerShape(10.dp)).background(Ink.surfaceTop), contentAlignment = Alignment.Center) {
                     Icon(if (listRule) Icons.rule else Icons.link, if (listRule) "List" else "Website", Modifier.size(18.dp), tint = Ink.text)
                 } else AppIcon(ui, pkg, name(pkg), 32.dp)
             }, trailing = {
-                Column(Modifier.width(150.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.width(128.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { Chip(ex); Text(bytesText(b), style = Type.code.copy(fontSize = 14.sp), color = Ink.text) }
                     Meter(b.toFloat() / shown.first().third.coerceAtLeast(1), ex?.color ?: Ink.faint, Modifier.fillMaxWidth())
                 }

@@ -576,7 +576,7 @@ class Importer(
             Prompt("Name this server", importLabel(), { wg(peer) }, { dismiss() }, danger = draft.warning != null, secure = true) {
                 Text("${peer.protocol} · ${peer.endpoint}", style = Type.sub)
                 Problems()
-                if (draft.warning == null) Text("Shown on your routes and in Apps. You can rename it later.", style = Type.sub)
+                if (draft.warning == null) Text("Shown on your routes and in Rules. You can rename it later.", style = Type.sub)
                 DialogField(draft.name, { draft.name = it; draft.error = null }, "Name", "e.g. Home VPS")
             }
         }

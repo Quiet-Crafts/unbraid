@@ -54,7 +54,7 @@ class AppsLandscapeTest {
             val configuration = context.resources.configuration
             assertTrue("Expected a short landscape viewport, got ${configuration.screenWidthDp}x${configuration.screenHeightDp}dp",
                 configuration.orientation == Configuration.ORIENTATION_LANDSCAPE && configuration.screenHeightDp < 480)
-            find(By.text("Apps")).click()
+            find(By.text("Rules")).click()
             val search = By.clazz("android.widget.EditText")
             find(search).click()
             device.waitForIdle()

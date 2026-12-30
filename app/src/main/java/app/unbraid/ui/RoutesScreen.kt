@@ -334,12 +334,12 @@ internal fun listsLose(n: Int) = when (n) {
 }
 
 internal fun missingSitesText(n: Int) =
-    "${if (n == 1) "1 website is on a route that no longer exists, so it's" else "$n websites are on a route that no longer exists, so they're"} blocked. Remove ${if (n == 1) "it" else "them"}, or choose a route on Apps."
+    "${if (n == 1) "1 website is on a route that no longer exists, so it's" else "$n websites are on a route that no longer exists, so they're"} blocked. Remove ${if (n == 1) "it" else "them"}, or choose a route in Rules."
 
 internal fun Setup.missingListRules() = rules.filter { it.on && !builtIn(it.to) && route(it.to) == null }
 
 internal fun missingListsText(n: Int) =
-    "${if (n == 1) "1 list uses" else "$n lists use"} a route that no longer exists. Traffic matching ${if (n == 1) "its rule" else "those rules"} is blocked. Choose a route in Apps, Lists."
+    "${if (n == 1) "1 list uses" else "$n lists use"} a route that no longer exists. Traffic matching ${if (n == 1) "its rule" else "those rules"} is blocked. Choose a route in Rules, Lists."
 
 /** Apps whose chosen route no longer exists: [n] of them, offline until they get another. */
 internal fun missingAppsText(n: Int) =
@@ -858,7 +858,7 @@ fun RoutesScreen(ui: Ui, connect: () -> Unit, leakSetup: () -> Unit, quiet: Bool
                     ) { sheet = id to appRoutes.profileName } }
                 }
                 if (hideApps) item(key = "verifyApps") {
-                    Text("Open Apps to check saved app assignments.", style = Type.sub, color = Ink.dim, modifier = Modifier.padding(horizontal = 24.dp))
+                    Text("Open Rules to check saved app assignments.", style = Type.sub, color = Ink.dim, modifier = Modifier.padding(horizontal = 24.dp))
                 }
                 // Nothing set apart yet: say what that means instead of leaving the page empty.
                 if (!hideApps && shown.apps.values.all { it == shown.defaultRoute } && sitesBy.isEmpty() && listsBy.isEmpty() && shown.defaultRoute.isNotEmpty()) item(key = "allDefault") {
