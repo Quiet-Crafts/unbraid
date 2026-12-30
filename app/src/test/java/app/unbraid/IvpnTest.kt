@@ -153,6 +153,32 @@ class IvpnTest {
         assertTrue(l.peer.endpoint.endsWith(":12345"))
     }
 
+    /** With Disguise on, the pick passes over a host that has no V2Ray data; with none at all, it still names a real server. */
+    @Test fun disguiseSkipsAHostWithoutV2RayData() {
+        val id = "27de860d-5601-412d-8b71-baa048a94b98"
+        val v2 = list.copy(config = list.config.copy(ports = list.config.ports.copy(v2ray = Ivpn.V2ray(id, listOf(Ivpn.Port("UDP", 15351))))))
+        fun without(vararg hosts: String) = v2.copy(wireguard = v2.wireguard.map { g -> g.copy(hosts = g.hosts.map { h -> if (h.hostname in hosts) h.copy(v2ray = "") else h }) })
+        val loc = Location("ivpn", countryCode = "NL")
+        val mixed = without("nl2.wg.ivpn.net")
+        val none = without("nl2.wg.ivpn.net", "nl3.wg.ivpn.net", "nl5.wg.ivpn.net")
+        val previous = app.unbraid.data.Providers.opt
+        try {
+            app.unbraid.data.Providers.opt = { p, k -> if (p == Ivpn.id && k == app.unbraid.data.DISGUISE_OPT) "v2ray" else previous(p, k) }
+            val on = Ivpn.link(mixed, loc, acct)
+            assertEquals("nl3.wg.ivpn.net", on.server.host)
+            assertTrue(on.disguise != null)
+            val blind = Ivpn.link(none, loc, acct)
+            assertEquals("nl2.wg.ivpn.net", blind.server.host)
+            assertNull(blind.disguise)
+            app.unbraid.data.Providers.opt = { p, k -> if (p == Ivpn.id && k == app.unbraid.data.DISGUISE_OPT) "off" else previous(p, k) }
+            val off = Ivpn.link(mixed, loc, acct)
+            assertEquals("nl2.wg.ivpn.net", off.server.host)
+            assertNull(off.disguise)
+        } finally {
+            app.unbraid.data.Providers.opt = previous
+        }
+    }
+
     /** With Disguise on, an IVPN tunnel goes inside V2Ray to the server's WireGuard port behind it; off, nothing changes. */
     @Test fun disguiseUsesV2Ray() {
         val id = "27de860d-5601-412d-8b71-baa048a94b98"

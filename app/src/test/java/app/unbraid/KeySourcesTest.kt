@@ -130,6 +130,18 @@ class KeySourcesTest {
         assertEquals(liveBody, Surfshark.snapshot.read())
     }
 
+    @Test fun surfsharkFirstAddressFailureDoesNotLockOutThePicker() {
+        var reads = 0
+        val host = "nl-a.prod.surfshark.com"
+        Surfshark.catalogue = {
+            reads++
+            if (reads == 1) throw IOException("offline") else listOf(Catalog.Entry("wireguard", "Netherlands", hostname = host, wgpubkey = "unused", ips = listOf("203.0.113.7")))
+        }
+        try { Surfshark.addresses(); fail("first read should fail") } catch (_: IOException) { }
+        assertEquals(mapOf(host to listOf("203.0.113.7")), Surfshark.addresses())
+        assertEquals(2, reads)
+    }
+
     @Test fun airvpnOnlyTheLiveListCanConfirmAPinWasRemoved() {
         val blob = AirVpn.signed(conf("10.164.20.6/32"))
         val pin = Server("New", "fi.vpn.airdns.org", "203.0.113.1", accountKey, 0)
@@ -341,6 +353,25 @@ class KeySourcesTest {
         val theirs = enc(a.copy(ownDevice = false))
         assertFalse(AirVpn.rotate(theirs, 1, a.keyAt + 400 * day, false, save))
         assertFalse(AirVpn.options(theirs).any { it.key == app.unbraid.data.ROTATE_OPT })
+    }
+
+    @Test fun airvpnRefusedKeyReadsAsRevoked() {
+        val air = FakeAir("Default")
+        val blob = airSignIn()
+        assertFalse(AirVpn.revoked(blob))
+        val real = AirVpn.api
+        AirVpn.api = { service, key, query -> if (service == "devices") """{"error":"Not authorized"}""" else real(service, key, query) }
+        assertTrue(AirVpn.revoked(blob))
+    }
+
+    @Test fun airvpnSignOutWaitsForAPendingKeyRenewal() {
+        val air = FakeAir("Default")
+        val blob = airSignIn()
+        val a = AirVpn.account(blob)
+        air.calls.clear()
+        assertFalse(AirVpn.signOut(enc(a.copy(renewing = System.currentTimeMillis()))))
+        assertTrue(air.calls.isEmpty())
+        assertTrue(AirVpn.signOut(blob))
     }
 
     private fun enc(a: KeyProvider.Account) = app.unbraid.data.NordApi.json.encodeToString(KeyProvider.Account.serializer(), a)
@@ -596,7 +627,7 @@ class KeySourcesTest {
         AirVpn.api = { _, _, _ -> throw IOException("offline") }
         assertTrue(!AirVpn.revoked(blob))
         AirVpn.api = { _, _, _ -> """{"error": "Not authorized"}""" }
-        assertTrue(!AirVpn.revoked(blob))
+        assertTrue(AirVpn.revoked(blob))
         AirVpn.api = { _, _, _ -> fail("a pasted config has no API key"); "" }
         val pasted = AirVpn.signed(AirVpn.account(blob).let { conf(it.address.single()) })
         assertTrue(!AirVpn.revoked(pasted))

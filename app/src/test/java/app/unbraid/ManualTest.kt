@@ -1234,6 +1234,18 @@ class ManualTest {
         rejects("username and password") { Manual.parseOvpn(base, "x", "", "") }
     }
 
+    @Test fun inlineUsernameIsUsedWithATypedPassword() {
+        val base = fixture("cyberghost.ovpn")
+        val one = base.replace("auth-user-pass\n", "<auth-user-pass>\n  alice \n</auth-user-pass>\n")
+        val e = Manual.ovpnEndpoint("t", Manual.parseOvpn(one, "x", "", "secret"))
+        assertEquals("alice", e.str("username")); assertEquals("secret", e.str("password"))
+        rejects("username and password") { Manual.parseOvpn(one, "x", "", "") }
+        val both = base.replace("auth-user-pass\n", "<auth-user-pass>\n  alice \nhers\n</auth-user-pass>\n")
+        val b = Manual.ovpnEndpoint("t2", Manual.parseOvpn(both, "x", "", ""))
+        assertEquals("alice", b.str("username")); assertEquals("hers", b.str("password"))
+        rejects("username and password") { Manual.parseOvpn(both, "x", "bob", "") }
+    }
+
     @Test fun extraCertsExtendTheClientChain() {
         val base = fixture("cyberghost.ovpn")
         val ca = Regex("(?s)<ca>\\s*(.*?)\\s*</ca>").find(base)!!.groupValues[1]
@@ -1356,6 +1368,27 @@ class ManualTest {
         rejects("pull-filter") { Manual.parseOvpn(base + "\npull-filter drop foo", "x", "u", "p") }
         rejects("pull-filter") { Manual.parseOvpn(base + "\npull-filter ignore", "x", "u", "p") }
         rejects("pull-filter") { Manual.parseOvpn(base + "\npull-filter ignore a b", "x", "u", "p") }
+    }
+
+    @Test fun connectionBlocksAreTheirServers() {
+        val one = base.replace(Regex("(?m)^remote .*$"), "").replace(Regex("(?m)^fragment .*$"), "")
+        val e = ovpn("blocks", one + "\nremote ignored.example 1\n<connection>\nremote a.example 1195 udp\nconnect-timeout 5\n</connection>\n"
+            + "<connection>\nremote b.example\nport 443\nproto tcp-client\n</connection> # second\n<connection>\nremote c.example\n</connection>")
+        val s = e["servers"]!!.jsonArray.map { it.jsonObject }
+        assertEquals(listOf("a.example", "b.example", "c.example"), s.map { it.str("server") })
+        assertEquals(listOf("1195", "443", "1194"), s.map { it.str("server_port") })
+        assertEquals(listOf("udp", "tcp", "udp"), s.map { it.str("network") })
+        val order = one.replace(Regex("(?m)^(port|rport|proto) .*$"), "") + "\nport 1195\nproto tcp-client\n<connection>\nremote a.example\n</connection>\nport 443"
+        val before = ovpn("order", order)
+        val first = before["servers"]?.jsonArray?.firstOrNull()?.jsonObject ?: before
+        assertEquals("1195", first.str("server_port"))
+        rejects("<connection>") { Manual.parseOvpn(one + "\n<connection>\nremote a.example\nremote b.example\n</connection>", "x", "u", "p") }
+        rejects("Invalid remote port") { Manual.parseOvpn(one + "\nremote a.example \"\" tcp", "x", "u", "p") }
+        rejects("<connection>") { Manual.parseOvpn(one + "\n<connection>\nremote a.example\nmssfix 1200\n</connection>", "x", "u", "p") }
+        rejects("HTTP proxy") { Manual.parseOvpn(one + "\n<connection>\nremote a.example\nhttp-proxy 10.0.0.1 8080\n</connection>", "x", "u", "p") }
+        rejects("<connection>") { Manual.parseOvpn(one + "\n<connection>\nproto udp\n</connection>", "x", "u", "p") }
+        rejects("Unterminated") { Manual.parseOvpn(one + "\n<connection>\nremote a.example", "x", "u", "p") }
+        rejects("Unterminated") { Manual.parseOvpn(one + "\n<connection>\n<ca>\n</connection>", "x", "u", "p") }
     }
 
     @Test fun portAndRportFollowDirectiveOrderForRemotesWithoutAPort() {

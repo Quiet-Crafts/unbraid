@@ -476,7 +476,11 @@ object Ivpn : Provider {
         var hop: Int? = null
         val (sv, dns) = if (l == null) pinned!! to DNS else {
             val (g, h) = if (pinned != null) l.wireguard.flatMap { g -> g.hosts.map { g to it } }.firstOrNull { it.second.hostname == pinned.host } ?: throw NoLongerOffered(pinned)
-                else l.match(loc).minWithOrNull(l.best) ?: throw IOException("No IVPN server for ${loc.label}")
+                else {
+                    val pool = l.match(loc)
+                    val candidates = if (Providers.opt(id, DISGUISE_OPT) == "v2ray") pool.filter { disguise(l, it.second) != null }.ifEmpty { pool } else pool
+                    candidates.minWithOrNull(l.best) ?: throw IOException("No IVPN server for ${loc.label}")
+                }
             host = h
             hop = h.multihopPort.takeIf { it in 1..65535 }
             server(g, h) to h.localIp.substringBefore('/')

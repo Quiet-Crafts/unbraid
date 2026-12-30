@@ -1,6 +1,7 @@
 package app.unbraid
 
 import app.unbraid.data.Backup
+import app.unbraid.data.Http
 import app.unbraid.data.Location
 import app.unbraid.data.Pia
 import app.unbraid.data.Route
@@ -140,6 +141,68 @@ class PiaTest {
         for (bad in listOf("10.0.0.243/32", "10.0.0.243/8", "10.0.0.243:53", "1.2.3.4:5.6", "10.0.0.243.5")) {
             try { Pia.parseAddKey(good.replace("\"10.0.0.243\"", "\"$bad\"")); fail(bad) } catch (e: IOException) { assertFalse(e is app.unbraid.vpn.Fail) }
         }
+    }
+
+    @Test
+    fun staleTokenRefreshesOnceFor400And403AndNonOkAddKey() {
+        val original = Http.open
+        val good = res("pia_addkey.json")
+        val now = System.currentTimeMillis()
+        try {
+            for (mode in listOf("400", "403", "error")) {
+                val asked = mutableListOf<String>()
+                Http.open = { u ->
+                    when {
+                        u.host == "www.privateinternetaccess.com" -> { asked += "refresh"; FakeHttps(u, 200, """{"token":"fresh"}""") }
+                        u.host == "1.1.1.1" -> {
+                            val token = u.query.removePrefix("pt=").substringBefore('&')
+                            asked += token
+                            if (token != "old") FakeHttps(u, 200, good)
+                            else when (mode) {
+                                "400" -> FakeHttps(u, 400, "")
+                                "403" -> FakeHttps(u, 403, "")
+                                else -> FakeHttps(u, 200, """{"status":"ERROR","message":"Login failed!"}""")
+                            }
+                        }
+                        else -> FakeHttps(u, 503, "")
+                    } as java.net.URLConnection
+                }
+                val a = Pia.Account("refresh-$mode-${System.nanoTime()}", "pw", "old", now, "k", "p")
+                val blob = kotlinx.serialization.json.Json.encodeToString(Pia.Account.serializer(), a)
+                val pin = Server("nl1", "nl1", "1.1.1.1", "", 0)
+                val link = Pia.connect(Location("pia", pinned = pin), blob) as app.unbraid.data.WgLink
+                assertEquals(listOf("old", "refresh", "fresh"), asked)
+                assertEquals("nl1", link.server.host)
+            }
+        } finally { Http.open = original }
+    }
+
+    @Test
+    fun refreshedPiaTokenAttemptErrorSurfacesWithoutAnotherRefresh() {
+        val original = Http.open
+        val asked = mutableListOf<String>()
+        var refreshes = 0
+        Http.open = { u ->
+            when {
+                u.host == "www.privateinternetaccess.com" -> { refreshes++; asked += "refresh"; FakeHttps(u, 200, """{"token":"fresh"}""") }
+                u.host == "1.1.1.1" -> {
+                    val token = u.query.removePrefix("pt=").substringBefore('&')
+                    asked += token
+                    if (token == "old") FakeHttps(u, 400, "") else FakeHttps(u, 200, """{"status":"ERROR","message":"RATELIMIT"}""")
+                }
+                else -> FakeHttps(u, 503, "")
+            } as java.net.URLConnection
+        }
+        try {
+            val a = Pia.Account("retry-fails-${System.nanoTime()}", "pw", "old", System.currentTimeMillis(), "k", "p")
+            val blob = kotlinx.serialization.json.Json.encodeToString(Pia.Account.serializer(), a)
+            val pin = Server("nl1", "nl1", "1.1.1.1", "", 0)
+            val e = runCatching { Pia.connect(Location("pia", pinned = pin), blob) }.exceptionOrNull()
+            assertTrue(e is IOException && e !is app.unbraid.data.AuthException)
+            assertEquals("PIA refused the key", e?.message)
+            assertEquals(listOf("old", "refresh", "fresh"), asked)
+            assertEquals(1, refreshes)
+        } finally { Http.open = original }
     }
 
     @Test

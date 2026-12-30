@@ -191,11 +191,16 @@ object Pia : Provider {
         return fetchToken(a.username, a.password).also { tokens[a.username] = Token(it, System.currentTimeMillis()) }
     }
 
+    private class StaleToken : IOException("PIA refused the key")
+
     private fun register(sv: Wg, a: Account): AddKey = try {
         addKey(sv, token(a), a.publicKey)
-    } catch (e: AuthException) {
+    } catch (e: IOException) {
+        if (!stale(e)) throw e
         addKey(sv, token(a, force = true), a.publicKey)
     }
+
+    private fun stale(e: IOException) = e is AuthException || e is StaleToken || (e is Http.Status && (e.code == 400 || e.code == 403))
 
     /** `curl --connect-to cn::ip: --cacert ca.rsa.4096.crt https://cn:1337/addKey?pt=..&pubkey=..` */
     private fun addKey(sv: Wg, token: String, pubKey: String): AddKey {
@@ -207,7 +212,7 @@ object Pia : Provider {
 
     internal fun parseAddKey(body: String): AddKey {
         val r = Http.parsed("PIA") { json.decodeFromString(AddKeyReply.serializer(), body) }
-        if (r.status != "OK") throw IOException("PIA refused the key")
+        if (r.status != "OK") throw StaleToken()
         val port = r.serverPort ?: throw IOException("PIA's reply has no server_port")
         val dns = r.dns.map(String::trim).filter(String::isNotEmpty)
         // Only the first resolver is ever asked (the compiler takes the tunnel's first): a later one that isn't an

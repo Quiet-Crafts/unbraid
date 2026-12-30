@@ -202,7 +202,7 @@ object AirVpn : KeyProvider() {
         val a = account(account)
         val key = a.apiKey
         key != null && devices(key).let { l -> if (a.renewing > 0) l.none { it.id == a.deviceId && it.status != "deleted" } else l.none { (a.deviceId?.let { id -> it.id == id } ?: (it.name == a.device)) && it.key == a.deviceKey } }
-    } catch (e: java.io.IOException) { false }
+    } catch (_: AuthException) { true } catch (e: java.io.IOException) { false }
 
     /**
      * A new key for $APP's own device (`devices?action=renew`, which AirVPN queues, dropping the old key at once). The
@@ -274,7 +274,8 @@ object AirVpn : KeyProvider() {
     /** Removes the device $APP made; one of the user's own stays. A device already gone counts as removed. */
     override fun signOut(account: String): Boolean = try {
         val a = account(account)
-        if (!a.ownDevice || a.apiKey == null || a.deviceId == null) true
+        if (a.renewing > 0) false
+        else if (!a.ownDevice || a.apiKey == null || a.deviceId == null) true
         else remove(a.apiKey, a.deviceId)
     } catch (e: java.io.IOException) { false }
 

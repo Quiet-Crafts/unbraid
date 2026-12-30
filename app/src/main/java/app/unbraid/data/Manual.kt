@@ -185,14 +185,18 @@ object Manual {
         val blocks = HashMap<String, String>()
         val seq = mutableListOf<Pair<String, List<String>>>()
         val at = HashMap<String, Int>() // the line each directive or block first appears on
+        val servers = mutableListOf<List<String>>()
         var open: String? = null
         var openedAt = 0
         val buf = StringBuilder()
         for ((n, raw) in text.removePrefix("\uFEFF").lineSequence().withIndex()) {
             val line = raw.trim()
             if (open != null) {
-                if (line == "</$open>") { blocks[open] = buf.toString(); buf.clear(); open = null }
-                else buf.append(if (open == "auth-user-pass") raw else line).append('\n')
+                if (line.startsWith("</$open>")) {
+                    if (open == "connection") servers += connectionServer(buf.toString(), Cfg(d, blocks, seq, at))
+                    else blocks[open] = buf.toString()
+                    buf.clear(); open = null
+                } else buf.append(if (open == "auth-user-pass") raw else line).append('\n')
                 continue
             }
             val t = tokens(line)
@@ -206,7 +210,27 @@ object Manual {
             seq += name to t.drop(1)
         }
         require(open == null) { "Unterminated block at line $openedAt" }
+        if (servers.isNotEmpty()) d["remote"] = servers
         return Cfg(d, blocks, seq, at)
+    }
+
+    private val CONNECTION_KEYS = setOf("remote", "proto", "port", "rport")
+
+    /** The server a <connection> block names, as a remote entry; its port and protocol are its own or those before it. */
+    private fun connectionServer(block: String, c: Cfg): List<String> {
+        val b = read(block)
+        for (k in b.d.keys) {
+            REJECTED[k]?.let { throw IllegalArgumentException(it) }
+            require(k in CONNECTION_KEYS || k in IGNORED) { "A <connection> block with other options than remote, port and proto isn't supported" }
+        }
+        require(b.blocks.isEmpty()) { "Invalid <connection> block" }
+        val remotes = b.d["remote"].orEmpty()
+        require(remotes.size == 1) { "Invalid <connection> block" }
+        val a = remotes[0]
+        val host = a.firstOrNull() ?: throw IllegalArgumentException("Invalid <connection> block")
+        val port = a.getOrNull(1) ?: (b.last("port", "rport") ?: c.last("port", "rport"))?.second?.firstOrNull() ?: "1194"
+        val net = a.getOrNull(2) ?: b.arg("proto") ?: c.arg("proto") ?: "udp"
+        return listOf(host, port, net)
     }
 
     private const val DASHES = "-----"
@@ -360,9 +384,11 @@ object Manual {
 
     /** The login to use: what was typed wins; otherwise the profile's inline `<auth-user-pass>` block (username line, password line). */
     private fun login(p: OvpnProfile, inline: String?): Pair<String, String> {
-        if (p.username.isNotBlank() || p.password.isNotEmpty() || inline == null) return p.username to p.password
-        val lines = inline.lines().filter { it.isNotBlank() }
-        return if (lines.size >= 2) lines[0].trim() to lines[1] else "" to ""
+        val lines = inline.orEmpty().lines().filter { it.isNotBlank() }
+        // The file may hold the username alone; its password goes only with its own username.
+        val user = if (p.username.isNotBlank()) p.username else lines.firstOrNull()?.trim().orEmpty()
+        val pass = if (p.password.isEmpty() && lines.size >= 2 && user == lines[0].trim()) lines[1] else p.password
+        return user to pass
     }
 
     private fun build(tag: String, p: OvpnProfile, importing: Boolean): JsonObject {
