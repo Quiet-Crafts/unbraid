@@ -187,6 +187,13 @@ class KeyProvidersTest {
         assertEquals("${sv.ip}:51820", l.peer.endpoint)
     }
 
+    @Test fun bareKeyAcceptsAPrivateKeyLabel() {
+        val labelled = Surfshark.signed("PrivateKey = $priv")
+        assertEquals(priv, labelled.privateKey)
+        assertEquals(Surfshark.signed(priv), labelled)
+        assertEquals(priv, Surfshark.signed("privatekey=$priv").privateKey)
+    }
+
     @Test fun badKeysAreRejected() {
         for (p in listOf(Proton, ProtonFree, Surfshark, AirVpn)) {
             assertRejected(p, "")

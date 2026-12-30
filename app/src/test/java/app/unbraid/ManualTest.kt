@@ -1088,14 +1088,18 @@ class ManualTest {
         rejects("client profile") { Manual.parseOvpn(without("tls-client\\n"), "x", "u", "p") }
         rejects("<ca>") { Manual.parseOvpn(without("(?s)<ca>.*?</ca>\\n"), "x", "u", "p") }
         rejects("tun") { Manual.parseOvpn(ex.replace("dev tun", "dev tap"), "x", "u", "p") }
-        rejects("cipher") { Manual.parseOvpn(ex.replace("AES-256-CBC", "BF-CBC"), "x", "u", "p") }
+        // A lone cipher line isn't used by OpenVPN 2.6; where OpenVPN uses it, it must be one the engine has.
+        val badCipher = ex.replace("AES-256-CBC", "BF-CBC")
+        val lone = ovpn("bf", badCipher)
+        assertNull(lone["data_ciphers"]); assertNull(lone["data_ciphers_fallback"])
+        rejects("cipher") { Manual.parseOvpn(badCipher + "\ncompat-mode 2.4.0", "x", "u", "p") }
+        rejects("cipher") { Manual.parseOvpn(badCipher + "\nncp-disable", "x", "u", "p") }
         rejects("auth digest") { Manual.parseOvpn(ex.replace("SHA512", "MD5"), "x", "u", "p") }
         rejects("PKCS#12") { Manual.parseOvpn(with("<pkcs12>\nAAAA\n</pkcs12>"), "x", "u", "p") }
         rejects("PKCS#12") { Manual.parseOvpn(with("pkcs12 client.p12"), "x", "u", "p") }
         rejects("inline") { Manual.parseOvpn(without("(?s)<ca>.*?</ca>\\n").let { it + "\nca ca.crt" }, "x", "u", "p") }
         rejects("inline") { Manual.parseOvpn(with("cert client.crt"), "x", "u", "p") }
         rejects("both <cert> and <key>") { Manual.parseOvpn(with("<cert>\n-----BEGIN CERTIFICATE-----\nAA==\n-----END CERTIFICATE-----\n</cert>"), "x", "u", "p") }
-        rejects("Unsupported compression") { Manual.parseOvpn(with("compress lzo"), "x", "u", "p") }
         rejects("proxy") { Manual.parseOvpn(with("http-proxy 10.0.0.1 8080"), "x", "u", "p") }
         rejects("2FA") { Manual.parseOvpn(with("static-challenge \"Code\" 1"), "x", "u", "p") }
         rejects("fragment only works over UDP") { Manual.parseOvpn(ex.replace("proto udp", "proto tcp"), "x", "u", "p") }
@@ -1117,14 +1121,78 @@ class ManualTest {
         rejects("auth-retry") { retry("unknown") }
     }
 
-    @Test fun tlsCipherIsEnforcedAndTls13SuitesAreRefused() {
+    @Test fun tlsCipherIsEnforcedAndFullTls13SuiteSetsAreAccepted() {
         val ex = fixture("expressvpn.ovpn")
         val e = ovpn("tls-cipher", ex + "\ntls-cipher ECDHE-RSA-AES256-GCM-SHA384:TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256")
         assertEquals("ECDHE-RSA-AES256-GCM-SHA384:TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256", e.obj("tls").str("cipher"))
         assertNull(ovpn("no-tls-cipher", ex).obj("tls")["cipher"])
-        rejects("tls-cipher") { Manual.parseOvpn(ex + "\ntls-cipher DEFAULT", "x", "u", "p") }
+        assertEquals(ovpn("same", ex), ovpn("same", ex + "\ntls-cipher DEFAULT"))
+        assertEquals(ovpn("same", ex), ovpn("same", ex + "\ntls-cipher \"DEFAULT:@SECLEVEL=0\""))
+        for (v in listOf("DEFAULT:@SECLEVEL=2", "DEFAULT:!SHA1", "@SECLEVEL=0")) {
+            rejects("tls-cipher") { Manual.parseOvpn(ex + "\ntls-cipher $v", "x", "u", "p") }
+        }
         rejects("tls-cipher") { Manual.parseOvpn(ex + "\ntls-cipher TLS-DHE-RSA-WITH-AES-256-GCM-SHA384", "x", "u", "p") }
+        val dashed = ovpn("dashed", ex + "\ntls-cipher TLS-ECDHE-RSA-WITH-AES-256-GCM-SHA384:ECDHE-RSA-AES128-GCM-SHA256:TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256")
+        assertEquals(
+            "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384:ECDHE-RSA-AES128-GCM-SHA256:TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256",
+            dashed.obj("tls").str("cipher"),
+        )
+        assertEquals(ovpn("same", ex), ovpn("same", ex + "\ntls-ciphersuites TLS_AES_256_GCM_SHA384:TLS_AES_128_GCM_SHA256:TLS_CHACHA20_POLY1305_SHA256"))
         rejects("tls-ciphersuites") { Manual.parseOvpn(ex + "\ntls-ciphersuites TLS_AES_256_GCM_SHA384", "x", "u", "p") }
+        rejects("tls-ciphersuites") { Manual.parseOvpn(ex + "\ntls-ciphersuites TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256", "x", "u", "p") }
+    }
+
+    @Test fun ciphersTheEngineLacksAreLeftOutWhereOpenVpnDoes() {
+        val some = "TLS-DHE-RSA-WITH-AES-256-CBC-SHA:TLS-ECDHE-RSA-WITH-AES-256-GCM-SHA384:!aNULL"
+        val e = tls("partial", "tls-cipher $some")
+        assertEquals("TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384", e.str("cipher"))
+        rejects("tls-cipher") { Manual.parseOvpn(base + "\ntls-cipher TLS-DHE-RSA-WITH-AES-256-CBC-SHA", "x", "u", "p") }
+        for (v in listOf("ECDHE-RSA-AES256-GCM-SHA384:ECDHE-RSA-AES128-SHA:!AESGCM", "HIGH:ECDHE-RSA-AES128-SHA", "ECDHE-RSA-AES128-SHA:+SHA1")) {
+            rejects("tls-cipher") { Manual.parseOvpn(base + "\ntls-cipher $v", "x", "u", "p") }
+        }
+    }
+
+    @Test fun optionsTheFileSaysToIgnoreAreIgnored() {
+        val plain = ovpn("same", base)
+        assertEquals(plain, ovpn("same", base + "\nignore-unknown-option frobnicate --twiddle\nfrobnicate 1 2\ntwiddle"))
+        rejects("Unsupported OpenVPN option") { Manual.parseOvpn(base + "\nignore-unknown-option frobnicate\ntwiddle", "x", "u", "p") }
+        rejects("tls-ciphersuites") { Manual.parseOvpn(base + "\nignore-unknown-option tls-ciphersuites\ntls-ciphersuites TLS_AES_256_GCM_SHA384", "x", "u", "p") }
+        for (option in listOf("verify-hash", "tls-verify", "tls-groups", "ecdh-curve", "proto-force", "remap-usr1", "tun-mtu-max")) {
+            rejects("Unsupported OpenVPN option") { Manual.parseOvpn(base + "\nignore-unknown-option $option\n$option x", "x", "u", "p") }
+        }
+        rejects("Unsupported OpenVPN block") { Manual.parseOvpn(base + "\nignore-unknown-option verify-hash\n<verify-hash>\nAA:BB\n</verify-hash>", "x", "u", "p") }
+    }
+
+    @Test fun optionsForThisComputerOnlyChangeNothing() {
+        val plain = ovpn("host-same", base)
+        for (line in listOf("windows-driver wintun", "disable-dco", "max-routes 500", "route-ipv6-gateway fe80::1", "mark 1", "nice 1",
+            "passtos", "http-proxy-retry", "socks-proxy-retry", "writepid /run/x.pid", "status-version 2", "up-delay", "echo hello",
+            "allow-recursive-routing", "allow-nonadmin", "cd /tmp", "show-net-up", "hash-size 1280", "setcon user_t")) {
+            assertEquals(line, plain, ovpn("host-same", base + "\n$line"))
+        }
+    }
+
+    @Test fun compressionByItsNewerNames() {
+        assertEquals(ovpn("lzo", base + "\ncompress lzo"), ovpn("lzo", base + "\ncomp-lzo yes"))
+        assertEquals(ovpn("noadapt", base + "\ncomp-noadapt"), ovpn("noadapt", base))
+        assertEquals(ovpn("noadapt-combo", base + "\ncomp-lzo\ncomp-noadapt"), ovpn("noadapt-combo", base + "\ncomp-lzo yes"))
+        assertEquals(ovpn("noadapt-order", base + "\ncomp-noadapt\ncomp-lzo"), ovpn("noadapt-order", base + "\ncomp-lzo"))
+        assertEquals("migrate", ovpn("migrate", base + "\ncompress migrate").str("compression"))
+    }
+
+    @Test fun devTypeTunOverridesTheDeviceName() {
+        assertEquals(ovpn("dev-same", base), ovpn("dev-same", base.replace("dev tun", "dev office\ndev-type tun")))
+        rejects("tun") { Manual.parseOvpn(base.replace("dev tun", "dev office"), "x", "u", "p") }
+    }
+
+    @Test fun commentsAmongServerFingerprints() {
+        val hash = "ab:".repeat(31) + "ab"
+        val e = ovpn("pins", base + "\n<peer-fingerprint>\n# old server\n$hash\n; new one\n$hash\n</peer-fingerprint>")
+        assertEquals(2, e.obj("tls").strings("peer_fingerprint").size)
+        val bare = base.lines().filterNot { it.startsWith("remote-cert-") || it.startsWith("ns-cert-type") || it.startsWith("verify-x509-name") }.joinToString("\n")
+        fun weak(block: String) = Manual.weakness(OvpnProfile("x", "$bare\n<peer-fingerprint>\n$block\n</peer-fingerprint>", "u", "p"))
+        assertNull(weak(hash))
+        assertTrue(weak("# $hash")!!.contains("right server"))
     }
 
     @Test fun ncpDisableWinsOverAnExplicitCipherList() {
@@ -1176,6 +1244,27 @@ class ManualTest {
         assertEquals(1, Regex("BEGIN CERTIFICATE").findAll(ovpn("no-extra-certs", base).obj("tls").str("client_certificate")!!).count())
         val ex = fixture("expressvpn.ovpn")
         rejects("extra-certs") { Manual.parseOvpn(ex + "\n<extra-certs>\n$ca\n</extra-certs>", "x", "u", "p") }
+    }
+
+    @Test fun tlsCryptV2ClientKeyIsImportedUnchanged() {
+        val bytes = Base64.getEncoder().encodeToString(ByteArray(256 + 291) { (it * 7).toByte() })
+        val rows = bytes.chunked(64).joinToString("\n")
+        val key = "-----BEGIN OpenVPN tls-crypt-v2 client key-----\n$rows\n-----END OpenVPN tls-crypt-v2 client key-----"
+        val text = fixture("cyberghost.ovpn").replace(Regex("(?s)<tls-crypt>.*?</tls-crypt>"), "<tls-crypt-v2>\n$key\n</tls-crypt-v2>")
+        for (t in listOf(text, text.replace("\n", "\r\n"))) {
+            val e = ovpn("v2", t)
+            val wrap = e.obj("tls").obj("control_wrap")
+            assertEquals("tls_crypt_v2", wrap.str("type"))
+            assertEquals(key, wrap.str("key"))
+            assertNull(wrap["direction"])
+        }
+        val baseNoWrap = fixture("cyberghost.ovpn").replace(Regex("(?s)<tls-crypt>.*?</tls-crypt>"), "")
+        fun with(body: String) = baseNoWrap + "\n<tls-crypt-v2>\n$body\n</tls-crypt-v2>"
+        val broken = key.replace("END OpenVPN tls-crypt-v2 client", "END OpenVPN tls-crypt-v2 server")
+        rejects("empty or malformed") { Manual.parseOvpn(with(broken), "x", "u", "p") }
+        val other = "-----BEGIN OpenVPN tls-crypt-v2 server key-----\n${Base64.getEncoder().encodeToString(ByteArray(64) { 1 })}\n-----END OpenVPN tls-crypt-v2 server key-----"
+        rejects("empty or malformed") { Manual.parseOvpn(with(other), "x", "u", "p") }
+        rejects("empty or malformed") { Manual.parseOvpn(fixture("cyberghost.ovpn").replace(Regex("(?s)<tls-crypt>.*?</tls-crypt>"), "<tls-crypt>\n$key\n</tls-crypt>"), "x", "u", "p") }
     }
 
     private val key44 = Base64.getEncoder().encodeToString(ByteArray(32) { (it * 7 + 3).toByte() })
@@ -1288,6 +1377,10 @@ class ManualTest {
         val full = WgConf.parse(conf("0.0.0.0/0, ::/0"), "x").also(WgConf::requireFullTunnel)
         assertEquals(listOf("0.0.0.0/0"), full.allowedIps)
         assertTrue(Route("r", wg = full).checksInternet)
+        val spaced = WgConf.parse(conf("0.0.0.0/0", "DNS = 192.0.2.53 198.51.100.53").replace("Address = 10.0.0.2/32", "Address = 10.0.0.2/32 10.0.0.4/32"), "x")
+        assertEquals(listOf("10.0.0.2/32", "10.0.0.4/32"), spaced.address)
+        assertEquals(listOf("192.0.2.53", "198.51.100.53"), spaced.dns)
+        assertEquals(spaced, WgConf.parse(WgConf.text(spaced), "x"))
         val subnet = WgConf.parse(conf("10.0.0.0/24, 192.168.1.0/24"), "x")
         assertEquals(listOf("10.0.0.0/24", "192.168.1.0/24"), subnet.allowedIps)
         assertFalse(Route("r", wg = subnet).checksInternet)
@@ -1467,6 +1560,24 @@ class ManualTest {
         rejects("certRaw") { Manual.parseSs("ss://$userinfo@ss.example.net:8388/?plugin=v2ray-plugin%3Btls%3Bcert%3D%2Fdev%2Fzero#x") }
         rejects("certRaw") { Manual.parseSs("ss://$userinfo@ss.example.net:8388/?plugin=v2ray-plugin%3Btls%3Bc%5Cert%3D%2Fdev%2Fzero#x") }
         assertEquals("tls;host=a.example", shadowsocks("ss://$userinfo@ss.example.net:8388/?plugin=v2ray-plugin%3Btls%3Bhost%3Da.example#x").pluginOpts)
+        // The names Xray and older apps write, and keys without padding.
+        val alias = Base64.getUrlEncoder().withoutPadding().encodeToString("chacha20-poly1305:pw".toByteArray())
+        assertEquals("chacha20-ietf-poly1305", shadowsocks("ss://$alias@ss.example.net:8388").method)
+        assertEquals("chacha20-ietf-poly1305", shadowsocks("ss://AEAD_CHACHA20_POLY1305:pw@ss.example.net:8388").method)
+        assertEquals("xchacha20-ietf-poly1305", shadowsocks("ss://xchacha20-poly1305:pw@ss.example.net:8388").method)
+        assertEquals("aes-128-gcm", shadowsocks("ss://aead_aes_128_gcm:pw@ss.example.net:8388").method)
+        val unpadded = key32.dropLast(1)
+        assertEquals(key32, shadowsocks("ss://2022-blake3-aes-256-gcm:$unpadded@ss.example.net:443").password)
+        rejects("valid 2022-blake3-aes-256-gcm key") { Manual.parseSs("ss://2022-blake3-aes-256-gcm:not-a-key@ss.example.net:443") }
+        rejects("valid 2022-blake3-aes-128-gcm key") { Manual.parseSs("ss://2022-blake3-aes-128-gcm:$key32@ss.example.net:443") }
+        // The fragment is a name: a stray % is shown as written, and %25 stays a literal %.
+        assertEquals("100%", shadowsocks("ss://$userinfo@ss.example.net:8388#100%25").name)
+        assertEquals("100%", shadowsocks("ss://$userinfo@ss.example.net:8388#100%").name)
+        // Plugin options the engine refuses are refused at import.
+        rejects("obfs mode") { Manual.parseSs("ss://$userinfo@ss.example.net:8388/?plugin=obfs-local%3Bobfs%3Dudp#x") }
+        rejects("plugin options can't be read") { Manual.parseSs("ss://$userinfo@ss.example.net:8388/?plugin=v2ray-plugin%3Bmux%3Dabc#x") }
+        rejects("plugin options can't be read") { Manual.parseSs("ss://$userinfo@ss.example.net:8388/?plugin=v2ray-plugin%3Bpath%3D%25GG#x") }
+        rejects("certRaw= isn't a certificate") { Manual.parseSs("ss://$userinfo@ss.example.net:8388/?plugin=v2ray-plugin%3BcertRaw%3Dnot-a-cert#x") }
     }
 
     @Test fun ssRequiresUdpOverTcpToBeOff() {

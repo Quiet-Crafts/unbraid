@@ -85,6 +85,10 @@ object Manual {
             "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384 TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256 TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256"
         ).split(' ').toSet()
 
+    private val TLS13_SUITES = setOf("TLS_AES_128_GCM_SHA256", "TLS_AES_256_GCM_SHA384", "TLS_CHACHA20_POLY1305_SHA256")
+    private val TLS_CIPHER_RULES = setOf("!aNULL", "!eNULL", "!NULL", "!EXP", "!LOW", "@SECLEVEL=0", "@SECLEVEL=1")
+    private val TLS_CIPHER_NAME = Regex("[A-Z][A-Z0-9]*([-_][A-Za-z0-9]+)+")
+
     private val USED = setOf(
         "client", "tls-client", "pull", "remote", "remote-random", "port", "rport", "proto", "dev", "dev-type", "ca", "cert", "key",
         "tls-auth", "tls-crypt", "tls-crypt-v2", "key-direction", "auth-user-pass", "auth-retry", "cipher", "data-ciphers", "ncp-ciphers",
@@ -107,6 +111,18 @@ object Manual {
         "tls-exit", "ping-exit", "ping-timer-rem", "inactive", "lport", "local", "bind", "topology",
         "tun-ipv6", "mlock", "mtu-disc", "mtu-test", "link-mtu", "tun-mtu-extra", "dev-node", "ip-win32", "win-sys", "keysize",
         "opt-verify", "allow-pull-fqdn", "tran-window", "auth-token", "show-ciphers",
+        "windows-driver", "disable-dco", "max-routes", "route-ipv6-gateway", "comp-noadapt", "mark", "nice", "passtos",
+        "http-proxy-retry", "socks-proxy-retry", "writepid", "status-version", "up-delay", "echo", "allow-recursive-routing",
+        "allow-nonadmin", "cd", "chroot", "tmp-dir", "machine-readable-output", "errors-to-stderr", "show-net-up", "hash-size",
+        "bcast-buffers", "setcon", "preresolve",
+    )
+
+    /** Options OpenVPN knows and unbraid can't follow, refused even where the file says to ignore what isn't known. */
+    private val NEVER_IGNORED = setOf(
+        "verify-hash", "tls-verify", "tls-groups", "ecdh-curve", "x509-track", "proto-force", "no-replay", "client-nat",
+        "ifconfig-ipv6", "bind-dev", "remap-usr1", "tun-mtu-max", "key-derivation", "force-tls-key-material-export",
+        "session-timeout", "http-proxy-override", "ip-remote-hint", "protocol-flags", "max-packet-size", "engine", "providers",
+        "pkcs11-id", "pkcs11-providers", "config",
     )
 
     private val REJECTED = mapOf(
@@ -196,9 +212,13 @@ object Manual {
     private const val DASHES = "-----"
     private const val BEGIN = "-----BEGIN "
     private const val END = "-----END "
+    private const val TLS_CRYPT_V2_LABEL = "OpenVPN tls-crypt-v2 client key"
 
-    /** The label at [at] (letters, digits and spaces) when five dashes follow it, and where those dashes end; else null. */
-    private fun label(s: String, at: Int): Pair<String, Int>? {
+    /** The label at [at] (letters, digits and spaces), or [exact], when five dashes follow it; and where those dashes end; else null. */
+    private fun label(s: String, at: Int, exact: String? = null): Pair<String, Int>? {
+        if (exact != null) {
+            return if (s.startsWith(exact, at) && s.startsWith(DASHES, at + exact.length)) exact to at + exact.length + DASHES.length else null
+        }
         var i = at
         while (i < s.length && (s[i] in 'A'..'Z' || s[i] in 'a'..'z' || s[i] in '0'..'9' || s[i] == ' ')) i++
         return if (i > at && s.startsWith(DASHES, i)) s.substring(at, i) to i + DASHES.length else null
@@ -208,17 +228,18 @@ object Manual {
      * Every BEGIN..END pair of one label (the first END after the BEGIN), none overlapping. Each END is looked up once and each
      * BEGIN scans forward only, so a hostile block of thousands of unmatched BEGIN lines costs no more than a normal one.
      */
-    internal fun pemBlocks(block: String): List<String> {
+    internal fun pemBlocks(block: String, tlsCryptV2: Boolean = false): List<String> {
+        val exact = if (tlsCryptV2) TLS_CRYPT_V2_LABEL else null
         val ends = HashMap<String, ArrayDeque<Int>>() // label -> where each of its END markers starts, in order
         var i = block.indexOf(END)
         while (i >= 0) {
-            label(block, i + END.length)?.let { (l, _) -> ends.getOrPut(l) { ArrayDeque() }.addLast(i) }
+            label(block, i + END.length, exact)?.let { (l, _) -> ends.getOrPut(l) { ArrayDeque() }.addLast(i) }
             i = block.indexOf(END, i + 1)
         }
         val out = mutableListOf<String>()
         i = block.indexOf(BEGIN)
         while (i >= 0) {
-            val (l, bodyAt) = label(block, i + BEGIN.length) ?: (null to 0)
+            val (l, bodyAt) = label(block, i + BEGIN.length, exact) ?: (null to 0)
             // BEGINs come in file order, so an END before this body is before every later one too.
             val q = l?.let { ends[it] }
             while (q != null && q.isNotEmpty() && q.first() < bodyAt) q.removeFirst()
@@ -234,7 +255,7 @@ object Manual {
 
     private fun pems(name: String, block: String): String {
         require(!Regex("ENCRYPTED|Proc-Type").containsMatchIn(block)) { "Encrypted private keys aren't supported" }
-        val found = pemBlocks(block).map { it.lines().joinToString("\n") { l -> l.trim() } }
+        val found = pemBlocks(block, name == "tls-crypt-v2").map { it.lines().joinToString("\n") { l -> l.trim() } }
         require(found.isNotEmpty()) { "The <$name> block is empty or malformed" }
         return found.joinToString("\n")
     }
@@ -244,6 +265,11 @@ object Manual {
      * a password can look just like an option name.
      */
     private fun Cfg.where(name: String) = line[name]?.let { " at line $it" }.orEmpty()
+
+    /** The server fingerprints a file names; a block of them may hold comments. */
+    private fun fingerprints(c: Cfg): List<String> =
+        c.d["peer-fingerprint"].orEmpty().mapNotNull { it.firstOrNull() } +
+            c.blocks["peer-fingerprint"].orEmpty().lines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") && !it.startsWith(";") }
 
     private fun network(s: String): String {
         val n = s.lowercase().removeSuffix("-client")
@@ -292,8 +318,7 @@ object Manual {
      */
     private fun checksServer(c: Cfg): Boolean {
         val role = c.last("remote-cert-eku", "remote-cert-tls")?.let { (k, a) -> a.singleOrNull()?.lowercase()?.let { if (k == "remote-cert-tls") it == "server" else it in SERVER_EKU } } == true
-        return role || c.arg("ns-cert-type") == "server" || !c.arg("verify-x509-name").isNullOrEmpty() ||
-            c.d["peer-fingerprint"].orEmpty().any { it.isNotEmpty() } || !c.blocks["peer-fingerprint"].isNullOrBlank()
+        return role || c.arg("ns-cert-type") == "server" || !c.arg("verify-x509-name").isNullOrEmpty() || fingerprints(c).isNotEmpty()
     }
 
     /** Stream ciphers have no integrity check (see [weakness] for OpenVPN). */
@@ -343,18 +368,20 @@ object Manual {
     private fun build(tag: String, p: OvpnProfile, importing: Boolean): JsonObject {
         require(p.config.length <= MAX_OVPN) { "That file is too large for an OpenVPN config" }
         val c = read(p.config)
+        val skipped = c.d["ignore-unknown-option"].orEmpty().flatten().map { if (it.startsWith("--")) it.drop(2) else it }.toSet() - NEVER_IGNORED
         for (k in c.d.keys) {
+            if (k == "tls-ciphersuites" && c.arg(k)?.split(':')?.let { TLS13_SUITES.all { s -> s in it } } == true) continue
             REJECTED[k]?.let { throw IllegalArgumentException(it) }
-            require(k in USED || k in IGNORED) { "Unsupported OpenVPN option${c.where(k)}" }
+            require(k in USED || k in IGNORED || k in skipped) { "Unsupported OpenVPN option${c.where(k)}" }
         }
         for (k in c.blocks.keys) {
             REJECTED[k]?.let { throw IllegalArgumentException(it) }
-            require(k in BLOCKS) { "Unsupported OpenVPN block${c.where("<$k>")}" }
+            require(k in BLOCKS || k in skipped) { "Unsupported OpenVPN block${c.where("<$k>")}" }
         }
         require(c.has("client") || (c.has("tls-client") && c.has("pull"))) { "Not a client profile (no 'client' line)" }
         val dev = c.arg("dev")
         val devType = c.arg("dev-type")
-        require(devType in listOf(null, "tun") && (dev?.startsWith("tun") ?: (devType == "tun"))) { "Only tun (layer 3) profiles are supported" }
+        require(if (devType != null) devType == "tun" else dev?.startsWith("tun") == true) { "Only tun (layer 3) profiles are supported" }
         require(c.arg("key-method") in listOf(null, "2")) { "Unsupported key-method" }
 
         val defaultPort = c.last("port", "rport")?.second?.firstOrNull()?.let { it.toIntOrNull() ?: throw IllegalArgumentException("Invalid port") } ?: 1194
@@ -376,9 +403,8 @@ object Manual {
         for (k in listOf("cert", "key", "tls-auth", "tls-crypt", "tls-crypt-v2")) {
             require(!c.has(k) || k in c.blocks) { "$k must be inline (<$k> block), not a file path" }
         }
-        val fingerprints = c.d["peer-fingerprint"].orEmpty().mapNotNull { it.firstOrNull() } +
-            c.blocks["peer-fingerprint"].orEmpty().lines().map { it.trim() }.filter { it.isNotEmpty() }
-        require("ca" in c.blocks || fingerprints.isNotEmpty()) { "The profile has no <ca> block" }
+        val pins = fingerprints(c)
+        require("ca" in c.blocks || pins.isNotEmpty()) { "The profile has no <ca> block" }
         require(("cert" in c.blocks) == ("key" in c.blocks)) { "The profile needs both <cert> and <key>, or neither" }
         val wraps = listOf("tls-auth", "tls-crypt", "tls-crypt-v2").filter { it in c.blocks }
         require(wraps.size <= 1) { "Use only one of tls-auth, tls-crypt and tls-crypt-v2" }
@@ -397,7 +423,12 @@ object Manual {
         val before25 = compat in 1 until 20500
         fun single(k: String, a: List<String>) = ciphers(k, a.firstOrNull().orEmpty()).singleOrNull() ?: throw IllegalArgumentException("Invalid $k value")
         // OpenVPN stores `cipher` and `data-ciphers-fallback` in one slot, so whichever comes last names the cipher.
-        val named = c.seq.filter { it.first == "cipher" || it.first == "data-ciphers-fallback" }.map { (k, a) -> single(k, a) }.lastOrNull()
+        // OpenVPN 2.6 doesn't use a lone `cipher` at all, so one the engine doesn't have refuses the file only where it would.
+        val cipherCounts = before25 || c.has("data-ciphers-fallback") || c.has("ncp-disable")
+        var named: String? = null
+        for ((k, a) in c.seq) if (k == "cipher" || k == "data-ciphers-fallback") {
+            named = if (cipherCounts) single(k, a) else runCatching { single(k, a) }.getOrNull()
+        }
         val explicit = (c.arg("data-ciphers") ?: c.arg("ncp-ciphers"))?.let { ciphers("data-ciphers", it) }
         if (importing) c.problem()?.let { throw IllegalArgumentException(it) }
         val pinned = if (c.has("ncp-disable")) listOf(requireNotNull(c.arg("cipher")?.let { single("cipher", listOf(it)) }) { "ncp-disable needs a cipher line" }) else null
@@ -406,16 +437,29 @@ object Manual {
         val fallback = if (pinned != null) pinned[0] else named.takeIf { c.has("data-ciphers-fallback") || before24 }
         val base = explicit ?: DEFAULT_CIPHERS
         val dataCiphers = pinned ?: (if (before25 && named != null && named !in base) base + named else base).takeIf { explicit != null || it != DEFAULT_CIPHERS }
-        val tlsCipher = c.arg("tls-cipher")?.also { v ->
-            v.split(':').firstOrNull { it !in TLS_CIPHERS }?.let { throw IllegalArgumentException("Unsupported tls-cipher (only the TLS 1.2 suites sing-box implements, by OpenSSL or IANA name)") }
+        // The list is what the client offers, in order: one the engine doesn't have is left out, as OpenSSL does.
+        // "DEFAULT" names no list of its own, and a level of 0 or 1 only asks for less than the engine does anyway.
+        val tlsCipher = c.arg("tls-cipher")?.let { v ->
+            val names = v.split(':').filterNot { it in TLS_CIPHER_RULES }
+            when {
+                names == listOf("DEFAULT") -> null
+                !names.all { TLS_CIPHER_NAME.matches(it) } -> ""
+                else -> names.map { if (it.startsWith("TLS-") && "-WITH-" in it) it.replace('-', '_') else it }
+                    .filter { it in TLS_CIPHERS }.joinToString(":")
+            }
         }
+        require(tlsCipher != "") { "Unsupported tls-cipher (only the TLS 1.2 suites sing-box implements, by OpenSSL or IANA name)" }
         val auth = c.arg("auth")?.uppercase()?.also { require(it in DIGESTS) { "Unsupported auth digest" } }
 
-        val lzo = if (c.has("comp-lzo")) (c.arg("comp-lzo") ?: "adaptive").lowercase().also {
-            require(it in setOf("yes", "no", "adaptive", "asym")) { "Unsupported comp-lzo value" }
+        var lzo = if (c.has("comp-lzo")) {
+            val v = (c.arg("comp-lzo") ?: "adaptive").lowercase()
+            require(v in setOf("yes", "no", "adaptive", "asym")) { "Unsupported comp-lzo value" }
+            if (v == "adaptive" && c.last("comp-lzo", "comp-noadapt")?.first == "comp-noadapt") "yes" else v
         } else null
-        val compress = if (c.has("compress")) (c.arg("compress") ?: "stub").lowercase().also {
-            require(it in setOf("stub", "stub-v2", "lz4", "lz4-v2")) { "Unsupported compression" }
+        val compress = if (c.has("compress")) {
+            val v = (c.arg("compress") ?: "stub").lowercase()
+            require(v in setOf("stub", "stub-v2", "lz4", "lz4-v2", "lzo", "migrate")) { "Unsupported compression" }
+            if (v == "lzo") { lzo = "yes"; null } else v
         } else null
         val compressing = (lzo != null && lzo != "no") || compress?.startsWith("lz4") == true
         val allow = c.arg("allow-compression")?.also { require(it in setOf("no", "asym", "yes")) { "Invalid allow-compression" } }
@@ -459,7 +503,7 @@ object Manual {
                 // A client certificate chain is the leaf followed by its intermediates, which is how <extra-certs> is meant.
                 c.blocks["cert"]?.let { put("client_certificate", listOfNotNull(pems("cert", it), c.blocks["extra-certs"]?.let { x -> pems("extra-certs", x) }).joinToString("\n")) }
                 c.blocks["key"]?.let { put("client_key", pems("key", it)) }
-                if (fingerprints.isNotEmpty()) put("peer_fingerprint", fingerprints.map { f ->
+                if (pins.isNotEmpty()) put("peer_fingerprint", pins.map { f ->
                     f.replace(":", "").lowercase().also { require(Regex("[0-9a-f]{64}").matches(it)) { "Invalid peer-fingerprint" } }
                 })
                 val ku = c.d["remote-cert-ku"]?.last()
@@ -548,6 +592,11 @@ object Manual {
         "aes-128-gcm", "aes-192-gcm", "aes-256-gcm", "chacha20-ietf-poly1305", "xchacha20-ietf-poly1305",
         "aes-128-ctr", "aes-192-ctr", "aes-256-ctr", "aes-128-cfb", "aes-192-cfb", "aes-256-cfb", "rc4-md5", "chacha20-ietf", "xchacha20",
     )
+    private val SS_OTHER_NAMES = mapOf(
+        "chacha20-poly1305" to "chacha20-ietf-poly1305", "aead_chacha20_poly1305" to "chacha20-ietf-poly1305",
+        "xchacha20-poly1305" to "xchacha20-ietf-poly1305", "aead_xchacha20_poly1305" to "xchacha20-ietf-poly1305",
+        "aead_aes_128_gcm" to "aes-128-gcm", "aead_aes_256_gcm" to "aes-256-gcm",
+    )
     private val SS_PLUGINS = mapOf("obfs-local" to "obfs-local", "simple-obfs" to "obfs-local", "v2ray-plugin" to "v2ray-plugin")
 
     private fun unpercent(s: String): String =
@@ -592,11 +641,70 @@ object Manual {
 
     /** Parses a SIP002 (`ss://base64(method:password)@host:port/?plugin=…#name`, or with plain userinfo) or legacy `ss://base64(method:password@host:port)#name` link. */
     fun parseSs(link: String, name: String = ""): SsProfile = readSs(link.removePrefix("\uFEFF"), name).let { p ->
-        ssModeProblem(p)?.let { throw IllegalArgumentException(it) }
+        (ssModeProblem(p) ?: ssOptionProblem(p))?.let { throw IllegalArgumentException(it) }
+        val q = p.copy(password = ssKey(p.method, p.password))
+        require(q.method.length + 1 + q.password.length <= MAX_SS_USERINFO) { "The link's credentials are too long" }
         // The form a shared link can carry: "münchen.example" is xn--mnchen-3ya.example.
-        val host = if (p.server.all { it.code < 128 }) p.server else runCatching { java.net.IDN.toASCII(p.server) }.getOrDefault(p.server)
+        val host = if (q.server.all { it.code < 128 }) q.server else runCatching { java.net.IDN.toASCII(q.server) }.getOrDefault(q.server)
         require(Addr.linkServer(host)) { Addr.LINK_SERVER }
-        p.copy(server = host)
+        q.copy(server = host)
+    }
+
+    /** A 2022 method's password is one or more Base64 keys of a fixed size, joined by ":". The engine needs the padding. */
+    private fun ssKey(method: String, password: String): String {
+        if (!method.startsWith("2022-")) return password
+        val size = if (method == "2022-blake3-aes-128-gcm") 16 else 32
+        val keys = password.split(':').map { k ->
+            if (k.length % 4 == 0) k else k + "=".repeat(4 - k.length % 4)
+        }
+        require(keys.all { k -> runCatching { Base64.getDecoder().decode(k).size == size }.getOrDefault(false) }) {
+            "The key in this link isn't a valid $method key"
+        }
+        require(keys.size == 1 || method != "2022-blake3-chacha20-poly1305") { "$method takes one key only" }
+        return keys.joinToString(":")
+    }
+
+    private fun percentOk(s: String): Boolean = runCatching { unpercent(s) }.isSuccess
+
+    private fun validCertificate(raw: String): Boolean {
+        val bytes = runCatching { Base64.getMimeDecoder().decode(raw) }.getOrNull() ?: return false
+        return runCatching {
+            java.security.cert.CertificateFactory.getInstance("X.509").generateCertificate(java.io.ByteArrayInputStream(bytes))
+        }.isSuccess
+    }
+
+    /** Plugin options the engine refuses, which would stop it from starting. */
+    private fun ssOptionProblem(p: SsProfile): String? {
+        val opts = p.pluginOpts ?: return null
+        val parts = mutableListOf<Pair<String, String?>>()
+        var key: String? = null
+        val part = StringBuilder()
+        var escaped = false
+        for (c in opts) {
+            when {
+                escaped -> { part.append(c); escaped = false }
+                c == '\\' -> escaped = true
+                c == '=' && key == null -> { key = part.toString(); part.clear() }
+                c == ';' -> {
+                    parts += (key ?: part.toString()) to (if (key == null) null else part.toString())
+                    key = null; part.clear()
+                }
+                else -> part.append(c)
+            }
+        }
+        val bad = "The link's plugin options can't be read"
+        if (key != null || part.isNotEmpty()) parts += (key ?: part.toString()) to (if (key == null) null else part.toString())
+        if (escaped || parts.any { it.first.isEmpty() }) return bad
+        fun first(k: String): String? = parts.firstOrNull { it.first == k }?.let { it.second ?: "1" }
+        if (p.plugin == "obfs-local") {
+            val v = first("obfs")
+            if (v != null && v != "http" && v != "tls") return "Unsupported obfs mode (use http or tls)"
+        }
+        if (p.plugin != "v2ray-plugin") return null
+        first("mux")?.let { if (it.toIntOrNull() == null) return bad }
+        first("path")?.let { if (!percentOk(it)) return bad }
+        first("certRaw")?.let { if (!validCertificate(it)) return "The link's certRaw= isn't a certificate" }
+        return null
     }
 
     private val LINK = Regex("(?i)(?<!https?)://")
@@ -661,7 +769,8 @@ object Manual {
         require(!s.startsWith("ssconf://", ignoreCase = true)) { "Dynamic ssconf:// keys aren't supported; use the ss:// key" }
         require(s.startsWith("ss://", ignoreCase = true)) { "Not a Shadowsocks link (expected ss://…)" }
         val rest = s.substring(5)
-        val tag = rest.substringAfter('#', "").let(::unpercent).let(::plain)
+        val rawTag = rest.substringAfter('#', "")
+        val tag = plain(runCatching { unpercent(rawTag) }.getOrDefault(rawTag))
         require(!hasLink(rest) && !hasLink(tag)) { "Paste one Shadowsocks link at a time" }
         val noFrag = rest.substringBefore('#')
         val query = noFrag.substringAfter('?', "")
@@ -680,7 +789,8 @@ object Manual {
         }
         require(userinfo.length <= MAX_SS_USERINFO) { "The link's credentials are too long" }
         require(':' in userinfo) { "The link has no method or password" }
-        val method = userinfo.substringBefore(':').lowercase()
+        val written = userinfo.substringBefore(':').lowercase()
+        val method = SS_OTHER_NAMES[written] ?: written
         val password = userinfo.substringAfter(':')
         require(method in SS_METHODS) { "Unsupported Shadowsocks cipher" }
         require(password.isNotEmpty()) { "The link has an empty password" }
@@ -725,7 +835,7 @@ object Manual {
         val opts = spec?.substringAfter(';', "")?.ifEmpty { null }
         // v2ray-plugin's cert= names a file on the phone, which the engine would read: only an inline certificate is taken.
         // SIP003 escapes with backslashes; they're dropped first so "c\ert=" can't slip past.
-        require(opts?.replace("\\", "")?.split(';')?.none { it.substringBefore('=').trim() == "cert" } != false) { "The plugin's cert= option reads a file on this phone; paste the certificate as certRaw= instead" }
+        require(opts?.replace("\\", "")?.split(';')?.none { it.substringBefore('=').trim().lowercase() == "cert" } != false) { "The plugin's cert= option reads a file on this phone; paste the certificate as certRaw= instead" }
         return SsProfile(label, host, port, method, password, pluginName, opts)
     }
 

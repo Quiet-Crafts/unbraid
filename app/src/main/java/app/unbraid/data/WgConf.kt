@@ -169,11 +169,13 @@ object WgConf {
         checkAmnezia(awg)
         fun need(k: String) = kv[k] ?: throw IllegalArgumentException("Missing ${k.substringAfter('.')} in the config")
         fun list(k: String) = kv[k].orEmpty().split(',').map { it.trim() }.filter { it.isNotEmpty() }
+        // wg-quick splits both address and DNS at spaces too ("10.0.0.2/32 10.0.0.4/32").
+        fun spaced(k: String) = list(k).flatMap { it.split(Regex("\\s+")).filter(String::isNotEmpty) }
         // A bad key is named by its field and never quoted.
         fun key(k: String, field: String) = need(k).also { require(KEY.matches(it) && validWgKey(it)) { "Invalid $field in the config" } }
         val endpoint = need("[peer].endpoint")
         checkEndpoint(endpoint)
-        val address = list("[interface].address").filter { ':' !in it }.map { if ('/' in it) it else "$it/32" }
+        val address = spaced("[interface].address").filter { ':' !in it }.map { if ('/' in it) it else "$it/32" }
         // The engine refuses a whole setup over one bad address, so each is checked here (IPv4 only: IPv6 is dropped).
         require(address.all { app.unbraid.vpn.Compiler.ipv4(it) != null }) { "Invalid Address in the config" }
         val allowed = list("[peer].allowedips").filter { ':' !in it }
@@ -190,7 +192,7 @@ object WgConf {
             presharedKey = kv["[peer].presharedkey"]?.also { require(KEY.matches(it) && validWgKey(it)) { "Invalid PresharedKey in the config" } },
             endpoint = endpoint,
             allowedIps = allowed.ifEmpty { throw IllegalArgumentException("Config has no IPv4 AllowedIPs") },
-            dns = list("[interface].dns").filter { app.unbraid.vpn.Compiler.ipv4(it)?.second == 32 && '/' !in it },
+            dns = spaced("[interface].dns").filter { app.unbraid.vpn.Compiler.ipv4(it)?.second == 32 && '/' !in it },
             mtu = kv["[interface].mtu"]?.toIntOrNull()?.coerceIn(1280, 1500) ?: 1420,
             keepalive = keepalive,
         )
