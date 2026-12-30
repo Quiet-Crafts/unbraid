@@ -70,12 +70,21 @@ class NbStatusTest {
 
     @Test fun onlyAnExitNodeInUseRestartsTheEngine() {
         val moves = app.unbraid.vpn.NbExitMoves(); val t = 1_000_000L
-        assertFalse(moves.due(changed = true, lost = false, back = false, t)) // another exit node came or went
-        assertTrue(moves.due(changed = true, lost = true, back = false, t + 5_000))
-        assertFalse(moves.due(changed = false, lost = true, back = false, t + 10_000)) // its restart is still under way
-        assertFalse(moves.due(changed = true, lost = false, back = true, t + 15_000))
-        assertTrue(moves.due(changed = false, lost = false, back = true, t + 35_000)) // back for long enough
-        assertTrue(moves.due(changed = true, lost = true, back = false, t + 36_000)) // gone again: never waits
+        assertFalse(moves.due(lost = false, back = false, t)) // another exit node came or went
+        assertFalse(moves.due(lost = true, back = false, t + 5_000)) // perhaps a map that isn't complete yet
+        assertTrue(moves.due(lost = true, back = false, t + 10_000))
+        assertFalse(moves.due(lost = true, back = false, t + 15_000)) // its restart is still under way
+        assertFalse(moves.due(lost = false, back = true, t + 20_000))
+        assertTrue(moves.due(lost = false, back = true, t + 40_000))
+        // Missing for one poll after every start: no restart at all.
+        val start = app.unbraid.vpn.NbExitMoves()
+        for (n in 0 until 20) assertFalse(start.due(lost = n % 2 == 0, back = false, t + n * 5_000L))
+    }
+
+    @Test fun anExitNodeThatKeepsChangingRestartsLessAndLess() {
+        val moves = app.unbraid.vpn.NbExitMoves()
+        val asked = (0 until 240).count { moves.due(lost = false, back = true, 1_000_000L + it * 5_000L) }
+        assertTrue("$asked in 20 minutes", asked in 4..7)
     }
 
     /** A null from Android's builder is a refusal too: the next way to keep apps offline must still be tried. */

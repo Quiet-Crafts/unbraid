@@ -59,6 +59,7 @@ object Pia : Provider {
     @Serializable
     private class AddKeyReply(
         val status: String? = null,
+        val message: String? = null,
         @SerialName("server_key") val serverKey: String? = null,
         @SerialName("server_port") val serverPort: Int? = null,
         @SerialName("peer_ip") val peerIp: String? = null,
@@ -109,9 +110,10 @@ object Pia : Provider {
         val targets = loc.pinned?.let { refreshed(loc, try { regions() } catch (e: Exception) { null }).let { listOf(Wg(it.ip, it.host) to it) } }
             ?: pick(regions(), loc).let { r -> r.servers.wg.take(TRIES).map { it to Server(r.name, it.cn, it.ip, "", 0, r.city) } }
         var failure: IOException? = null
+        var renewals = 1 // for all of them together: a refusal of the server's own isn't cured by one token after another
         for ((sv, base) in targets) {
             try {
-                val k = register(sv, a)
+                val k = register(sv, a) { renewals-- > 0 }
                 val server = base.copy(publicKey = k.serverKey)
                 return WgLink(server, peer(server, k, a.privateKey))
             } catch (e: AuthException) {
@@ -193,10 +195,10 @@ object Pia : Provider {
 
     private class StaleToken : IOException("PIA refused the key")
 
-    private fun register(sv: Wg, a: Account): AddKey = try {
+    private fun register(sv: Wg, a: Account, mayRenew: () -> Boolean): AddKey = try {
         addKey(sv, token(a), a.publicKey)
     } catch (e: IOException) {
-        if (!stale(e)) throw e
+        if (!stale(e) || !mayRenew()) throw e
         addKey(sv, token(a, force = true), a.publicKey)
     }
 
@@ -212,7 +214,7 @@ object Pia : Provider {
 
     internal fun parseAddKey(body: String): AddKey {
         val r = Http.parsed("PIA") { json.decodeFromString(AddKeyReply.serializer(), body) }
-        if (r.status != "OK") throw StaleToken()
+        if (r.status != "OK") throw if (r.message == "RATELIMIT") IOException("PIA refused the key") else StaleToken()
         val port = r.serverPort ?: throw IOException("PIA's reply has no server_port")
         val dns = r.dns.map(String::trim).filter(String::isNotEmpty)
         // Only the first resolver is ever asked (the compiler takes the tunnel's first): a later one that isn't an

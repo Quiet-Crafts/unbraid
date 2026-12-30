@@ -996,6 +996,8 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                     // still has its end noted: taken up again for that same end ([pause]), so this start neither
                     // reconnects early nor ends it by stopping.
                     if (paused.phase == VpnState.Phase.Off || paused.phase == VpnState.Phase.Paused) PauseNote.pending(this)?.let { pause(0, again = true, wakeAt = it); return }
+                    // One whose end has come, with VPN access gone to another app since: it stays paused ([resumeTimed]).
+                    if ((paused.phase == VpnState.Phase.Off || paused.phase == VpnState.Phase.Paused) && PauseNote.due(this) && !vpnReady()) { resumeTimed {}; return }
                     // No note, or one whose end has come: the start goes as any other.
                 }
                 connect(AfterUpdate.refused(intent?.getBooleanExtra(EXTRA_UPDATED, false) == true, unasked(intent)))
@@ -1565,7 +1567,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
     } == true
 
     /** A route blocked for its exit node, which NetBird offers again. Caller holds [lock]. */
-    private fun returnedNbExit() = retrying.any { (id, e) -> e is LinkPicker.NetbirdExitGone && applied?.route(id)?.nbExit?.let { nbExits?.contains(it) } == true }
+    private fun returnedNbExit() = lastInput?.let { i -> applied?.takeIf { it.netbird }?.activeRoutes?.any { r -> r.nbExit != null && r.id !in i.links && nbExits?.contains(r.nbExit) == true } } == true
 
     /** Running routes whose NetBird exit node isn't offered any more. Caller holds [lock]. */
     private fun withdrawnNbExits(i: Compiler.Input): Set<String> {
@@ -1798,7 +1800,7 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
         val outcome = FakePool.afterFailure(restarted || LinkPicker.plainRoutes(store.setup.value, lastInput?.setup, lastInput?.links.orEmpty()).isNotEmpty() ||
             LinkPicker.withdrawnSpares(store.setup.value, lastInput?.links.orEmpty()).isNotEmpty() ||
             lastInput?.tsLoginApp.let { it != null && it != letOutNow() } || // a browser let out for a sign-in that is over
-            lastInput?.let { FakePool.unruled(it, store.setup.value) || FakePool.blockedProton(it, links, appliedAccounts, store.accounts.value) !== it || withdrawnNbExits(it).isNotEmpty() } == true || staleNb() || movedNb() ||
+            lastInput?.let { withdrawnNbExits(it).isNotEmpty() || FakePool.unruled(it, store.setup.value) || FakePool.blockedProton(it, links, appliedAccounts, store.accounts.value) !== it } == true || staleNb() || movedNb() ||
             // Nor one that still lets apps out to a sign-in page, or a browser, of a sign-in that ended or changed since.
             lastInput?.setup?.home?.let { it.nbSignInHost != null && it.nbSignIn != store.setup.value.home.nbSignIn } == true,
             { ranRestores == store.restoreGeneration }) { restoreLastGood(srv) }
@@ -1909,7 +1911,11 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                         initial.generation != generation || !retry.isCurrent() || net.defaultInterface?.network != retry.network ||
                             !SpeedTest.healthCurrent(rankingTestStart)
                     }
-                    if (!rankingPending && picked.keep != initial.keep) reload(picked)
+                    if (!rankingPending && picked.keep != initial.keep) {
+                        reload(picked)
+                        // A test started meanwhile turned that move away: ranked again once it is over.
+                        rankingPending = lock.withLock { initial.generation == generation && !SpeedTest.healthCurrent(rankingTestStart) }
+                    }
                 }
             }
             // Block turned on or off in Android's settings while connected: excluded apps and networks change at once
@@ -2632,6 +2638,8 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
     private fun watchTailscale() {
         val mine = session
         val engine = state.value.engine
+        // A key saved before Android ended the app is tried now: its wait starts here.
+        if (lastInput?.setup?.home?.tsAuthKey != null && tsTry.value == null) tsKeyTry.compareAndSet(null, TsKeyAttempt().also { it.saved = true })
         val keyAttempt = tsKeyTry.value?.takeIf { it.saved }
         val currentEngine = { session == mine && state.value.engine == engine && state.value.tsRouting != null }
         val inboundCurrent = { !destroyed && current === this && currentEngine() } // for what is noted about incoming connections only
@@ -2789,10 +2797,9 @@ class UnbraidVpn : VpnService(), PlatformInterface, CommandServerHandler {
                     lastInput?.let(Compiler::nbFilter)?.takeIf { ip -> store.setup.value.let { it.home.netbird && it.home.nbFilter != ip && it.prefs.filter.server()?.ip == ip } }?.let { ip ->
                         store.update { s -> if (s.home.nbAccount == ask.account) s.copy(home = s.home.copy(nbFilter = ip)) else s }
                     }
-                    val previousExits = nbOffered(store.setup.value)
                     nbNets = st.networks
                     nbExits = st.exitNodes.mapTo(HashSet()) { it.id }
-                    val exitMoved = exitMoves.due(previousExits != nbExits, lastInput?.let(::withdrawnNbExits).orEmpty().isNotEmpty(), returnedNbExit(), SystemClock.elapsedRealtime())
+                    val exitMoved = exitMoves.due(lastInput?.let(::withdrawnNbExits).orEmpty().isNotEmpty(), returnedNbExit(), SystemClock.elapsedRealtime())
                     // Kept for the next start (routed from its first packet) and the picker; written only when it changed.
                     val map = listOf(ask.account, st.networks, st.exitNodes.map { it.id to it.name })
                     if (map != cached && raw != null && store.saveNbMap(ask.account, raw)) cached = map

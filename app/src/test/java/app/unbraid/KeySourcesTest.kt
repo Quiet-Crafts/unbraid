@@ -364,14 +364,13 @@ class KeySourcesTest {
         assertTrue(AirVpn.revoked(blob))
     }
 
-    @Test fun airvpnSignOutWaitsForAPendingKeyRenewal() {
+    /** A renewal under way never keeps the device: its slot at AirVPN is given back, once AirVPN is done making it. */
+    @Test fun airvpnSignOutDuringAKeyRenewalFreesTheDevice() {
         val air = FakeAir("Default")
-        val blob = airSignIn()
-        val a = AirVpn.account(blob)
+        val a = AirVpn.account(airSignIn())
         air.calls.clear()
-        assertFalse(AirVpn.signOut(enc(a.copy(renewing = System.currentTimeMillis()))))
-        assertTrue(air.calls.isEmpty())
-        assertTrue(AirVpn.signOut(blob))
+        assertTrue(AirVpn.signOut(enc(a.copy(renewing = System.currentTimeMillis()))))
+        assertTrue(air.calls.toString(), air.calls.any { "delete" in it.toString() })
     }
 
     private fun enc(a: KeyProvider.Account) = app.unbraid.data.NordApi.json.encodeToString(KeyProvider.Account.serializer(), a)

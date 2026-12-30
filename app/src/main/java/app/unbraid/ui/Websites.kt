@@ -139,8 +139,7 @@ internal fun sitesLine(outside: Boolean) = if (outside) "Direct apps and a brows
 /** Behind the line under the websites: what a rule covers and what it can't reach. [outside] = some app is left outside unbraid by Android. */
 internal fun sitesInfo(outside: Boolean) = Info("Websites", "How website rules work", "Website routes override app routes unless the app is blocked.", listOf(
     "They work only in apps that pass through $APP." + if (outside) " Website rules don't apply to Direct apps kept outside $APP." else "",
-    "A rule for example.com also covers www.example.com unless a more specific rule applies. A service that uses other addresses too needs each added.",
-    "A rule for an ending, such as .it or .co.uk, sends every website with that ending through the route you pick.",
+    "A rule for .it covers every .it website, and one for example.com also covers www.example.com unless a more specific rule applies. A service that uses other addresses too needs each added.",
     "A browser set to its own secure DNS keeps its app's route, and website blocks don't apply there.",
 ), "exclude-website-from-vpn")
 

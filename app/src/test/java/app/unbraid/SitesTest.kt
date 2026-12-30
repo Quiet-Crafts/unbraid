@@ -418,7 +418,7 @@ class SitesTest {
         val (all, some) = listOf(false, true).map { with(sitesInfo(it)) { "$lead ${points.joinToString(" ")}" } }
         assertTrue("Website rules don't apply to Direct apps kept outside unbraid." in some)
         for (fact in listOf("override app routes unless the app is blocked", "only in apps that pass through unbraid", "covers www.example.com unless a more specific rule applies",
-            "needs each added", "secure DNS keeps its app's route")) assertTrue(fact, fact in all)
+            "needs each added", "covers every .it website", "secure DNS keeps its app's route")) assertTrue(fact, fact in all)
         assertFalse("Direct" in all)
         assertEquals(listOf("A browser's secure DNS skips rules", "Direct apps and a browser's secure DNS can skip rules"), listOf(false, true).map { app.unbraid.ui.sitesLine(it) })
         assertTrue(app.unbraid.ui.siteNote(app.unbraid.data.BLOCK)!!.contains("apps that pass through it, even on Direct"))

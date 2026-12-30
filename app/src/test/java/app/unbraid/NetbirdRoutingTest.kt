@@ -261,11 +261,16 @@ class NetbirdRoutingTest {
         assertEquals(NbNets(null, listOf("10.20.0.0/16")), Compiler.nbUsed(NbNets("10.20.0.0/16")))
     }
 
-    /** The endpoint runs for the home toggle or a running exit route, not for one that is blocked. */
-    @Test fun aBlockedExitStartsNoNetbird() {
+    /** The endpoint runs for a blocked exit route too, which is how its return is noticed. It carries nothing for it. */
+    @Test fun aBlockedExitKeepsNetbirdListeningOnly() {
         val s = setup.copy(home = home.copy(netbird = false), routes = setup.routes + Route("nb", nbExit = "exit"), apps = mapOf("com.b" to "nb"))
         assertTrue("\"netbird\"" in Compiler.compile(input(s)))
-        assertFalse("\"netbird\"" in Compiler.compile(input(s, blocked = setOf("nb"))))
+        val blocked = Compiler.compile(input(s, blocked = setOf("nb")))
+        assertTrue("\"netbird\"" in blocked)
+        assertFalse("\"exit_node\"" in blocked)
+        assertFalse(""""outbound":"${Compiler.NB_TAG}"""" in blocked.filterNot(Char::isWhitespace))
+        // With no route for it, nothing runs.
+        assertFalse("\"netbird\"" in Compiler.compile(input(s.copy(routes = setup.routes, apps = emptyMap()))))
         assertTrue("\"netbird\"" in Compiler.compile(input(s.copy(home = home), blocked = setOf("nb"))))
     }
 

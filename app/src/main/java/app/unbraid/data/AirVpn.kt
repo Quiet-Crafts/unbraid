@@ -274,8 +274,7 @@ object AirVpn : KeyProvider() {
     /** Removes the device $APP made; one of the user's own stays. A device already gone counts as removed. */
     override fun signOut(account: String): Boolean = try {
         val a = account(account)
-        if (a.renewing > 0) false
-        else if (!a.ownDevice || a.apiKey == null || a.deviceId == null) true
+        if (!a.ownDevice || a.apiKey == null || a.deviceId == null) true
         else remove(a.apiKey, a.deviceId)
     } catch (e: java.io.IOException) { false }
 

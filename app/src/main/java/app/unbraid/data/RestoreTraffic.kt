@@ -1393,7 +1393,7 @@ object RestoreTraffic {
         if (exit == null || tsExits.isEmpty()) return null
         val name = exit.trimEnd('.')
         if (name.isEmpty()) return null
-        var found = tsExits.filter { it.ip == name || it.ip6 == name || it.id == name }
+        var found = tsExits.filter { it.ip == name || sameIpv6(it.ip6, name) || it.id == name }
         if (found.isEmpty() && Compiler.ipv4(name) == null && ':' !in name) {
             val short = name.substringBefore('.')
             val full = '.' in name
@@ -1405,6 +1405,10 @@ object RestoreTraffic {
         }
         return found.singleOrNull()?.id?.takeIf { it.isNotBlank() }
     }
+
+    /** One IPv6 address however it is written. Both are literals, so nothing is looked up. */
+    private fun sameIpv6(a: String, b: String) = ':' in a && ':' in b &&
+        runCatching { java.net.InetAddress.getByName(a) == java.net.InetAddress.getByName(b) }.getOrDefault(false)
 
     private fun sameTsDevice(a: Route, b: Route, tsExits: List<TsNode>): Boolean {
         val x = tsDevice(a.tsExit, tsExits)
