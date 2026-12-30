@@ -220,6 +220,7 @@ class MainActivity : ComponentActivity() {
     private fun Unreadable() {
         var busy by remember { mutableStateOf(false) }
         var confirm by remember { mutableStateOf(false) }
+        var reset by remember { mutableStateOf("") }
         var failed by remember { mutableStateOf(false) }
         val scope = rememberCoroutineScope()
         val act = { f: () -> Boolean -> busy = true; failed = false; scope.launch { failed = !withContext(Dispatchers.IO) { f() }; busy = false }; Unit }
@@ -230,9 +231,9 @@ class MainActivity : ComponentActivity() {
             // Trying again can't read a newer format; updating can.
             if (!newer) Primary("Try again", { act(Unbraid.store::reopen) }, busy = busy)
             if (failed) Text("Still couldn't open them. Restarting the phone often helps.", style = Type.caption, color = Ink.bad)
-            Secondary("Start fresh", { confirm = true }, Modifier.align(Alignment.CenterHorizontally), color = Ink.bad, enabled = !busy)
+            Secondary("Start fresh", { reset = Unbraid.store.resetFingerprint(); confirm = true }, Modifier.align(Alignment.CenterHorizontally), color = Ink.bad, enabled = !busy)
         }
-        if (confirm) Prompt("Start fresh?", "Start fresh", { confirm = false; act(Unbraid.store::startFresh) }, { confirm = false }, danger = true) {
+        if (confirm) Prompt("Start fresh?", "Start fresh", { confirm = false; act { Unbraid.store.startFresh(reset) } }, { confirm = false }, danger = true) {
             Text("Your routes, sign-ins and settings on this phone are removed. You sign in and set up $APP again.", style = Type.body)
         }
     }

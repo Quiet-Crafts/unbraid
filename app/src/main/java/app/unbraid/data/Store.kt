@@ -754,6 +754,21 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
         if (!_unreadable.value) journal().orEmpty().filter { _accounts.value[it.provider] == it.blob }.forEach { account(it.provider, null) }
     }
 
+    /** Fingerprints the saved files a reset would remove, as they are now, so a confirmation covers only those files. */
+    @Synchronized
+    fun resetFingerprint(): String = synchronized(changing) {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        for (name in RESET_FILES) {
+            val file = File(dir, name)
+            val bytes = if (file.exists()) runCatching { file.readBytes() }.getOrNull() else null
+            digest.update(name.toByteArray())
+            digest.update((bytes?.size ?: -1).toString().toByteArray())
+            digest.update(0.toByte())
+            if (bytes != null) digest.update(bytes)
+        }
+        digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
     /** Reads the files that wouldn't open again; what opens goes into memory before the mark clears. True when all did. */
     @Synchronized
     fun reopen(): Boolean = synchronized(changing) {
@@ -767,11 +782,14 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
 
     /**
      * The reset the user confirmed over files that won't open: routes, sign-ins and settings on this phone go, old
-     * versions' copies too. Statistics and the onboarding choices stay. True when every file is gone and saving works again.
+     * versions' copies too. Statistics and the onboarding choices stay. [expected] is the [resetFingerprint] captured
+     * when the confirmation opened; when the files differ now, nothing is removed and false is returned. True when
+     * every file is gone and saving works again.
      */
     @Synchronized
-    fun startFresh(): Boolean = synchronized(changing) {
+    fun startFresh(expected: String? = null): Boolean = synchronized(changing) {
         if (!_unreadable.value) return true // they opened meanwhile (a VPN start reopens them): nothing to reset
+        if (expected != null && resetFingerprint() != expected) return false
         // The file choice goes with the identity it was given for, before anything else; the folder's deletion below ends it for good.
         beginIdentityChange()
         try {
@@ -781,8 +799,7 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
             if (!File(dir, "tailscale").deleteRecursively()) return false
         } finally { endIdentityChange() }
         if (!protonSessionFiles().all(File::delete)) return false
-        listOf(SETUP, ACCOUNTS, RELEASES, "links.bin", "token.bin", "nlk.bin", "servers.json", "tssuffix", "expiry",
-            "setup.bin.bad", "accounts.bin.bad", "links.bin.bad", RELEASES_BAD, SIGN_INS, NB_MAP).forEach { File(dir, it).delete() }
+        RESET_FILES.forEach { File(dir, it).delete() }
         lists.keep(emptySet())
         // The domain table only when no engine has it open (one keeping apps offline meanwhile): that engine deletes it
         // once it has stopped, so a new table never starts in the same block.
@@ -1340,6 +1357,9 @@ class Store(private val dir: File, private val dropKey: () -> Unit = ::dropKeyst
         const val IN_OPT = "tailscale/incoming-opt-in"
         /** This phone's node, user and addresses in the tailnet, a line each, while the choice of [IN_OPT] is on. */
         const val IN_SELF = "tailscale/incoming-self"
+        /** Saved files a reset removes; [resetFingerprint] covers them so a confirmation removes only what it was shown. */
+        val RESET_FILES = listOf(SETUP, ACCOUNTS, RELEASES, "links.bin", "token.bin", "nlk.bin", "servers.json", "tssuffix", "expiry",
+            "setup.bin.bad", "accounts.bin.bad", "links.bin.bad", RELEASES_BAD, SIGN_INS, NB_MAP)
         val countriesSer = ListSerializer(Country.serializer())
         /** Inside a cached link's own JSON object: the [fingerprint] of the account that selected it. Older readers ignore it. */
         const val OWNER = "cacheOwner"

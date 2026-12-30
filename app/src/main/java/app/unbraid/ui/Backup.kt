@@ -207,7 +207,8 @@ class RestoreGate {
             }
             val peers = mutableMapOf<String, Set<String>>()
             val said = RestoreTraffic.check(checked(a.here), checked(next), { pkg -> peers.getOrPut(pkg) { kin(pkg) } }, RestoreTraffic.Budget(tick = tick),
-                a.here.home.nbAccount?.let { app.unbraid.vpn.NbStatus.parse(Unbraid.store.nbMap(it)).networks } ?: app.unbraid.vpn.Compiler.NbNets())
+                a.here.home.nbAccount?.let { app.unbraid.vpn.NbStatus.parse(Unbraid.store.nbMap(it)).networks } ?: app.unbraid.vpn.Compiler.NbNets(),
+                tsExits = UnbraidVpn.state.value.tsExitNodes)
             val pending = next.resolveWaiting(now, ::seen)
             val unresolved = (pending.profiles + pending.live).flatMap { profile ->
                 profile.appSigners.filter { (pkg, pin) ->

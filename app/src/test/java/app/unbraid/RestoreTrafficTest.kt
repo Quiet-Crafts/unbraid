@@ -36,6 +36,7 @@ import app.unbraid.data.restoredFrom
 import app.unbraid.data.withoutSecrets
 import app.unbraid.ui.appCaption
 import app.unbraid.vpn.Compiler
+import app.unbraid.vpn.TsNode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -831,6 +832,26 @@ class RestoreTrafficTest {
     @Test fun typedTailscaleNamesThatDifferAreAnotherDevice() {
         fun on(id: String, exit: String) = base.copy(routes = base.routes + Route(id, tsExit = exit), defaultRoute = id)
         assertTrue("The default route exits through another Tailscale device: box instead of nas." in notes(on("t", "nas"), on("u", "box")))
+    }
+
+    /** A routed device's label is not its identity: the current exit list's ids decide whether two identifiers are one device. */
+    @Test fun aTailscaleExitLabelDoesNotHideAnotherDevice() {
+        val exits = listOf(
+            TsNode("nas", "100.64.0.1", true, "n1", dns = "nas.tail.ts.net"),
+            TsNode("office", "100.64.0.2", true, "n2", dns = "office.tail.ts.net"),
+        )
+        fun said(a: Setup, b: Setup) = RestoreTraffic.notes(a, b, tsExits = exits).filter { "another Tailscale device" in it }
+        val here = base.copy(routes = base.routes + Route("t", tsExit = "100.64.0.1", tsName = "office"))
+        val changed = here.copy(routes = base.routes + Route("t", tsExit = "office", tsName = "office"))
+        assertEquals(listOf("\"office\" exits through another Tailscale device: office instead of 100.64.0.1."), said(here, changed))
+        // The same device picked by its address or its name is not another one.
+        assertEquals(emptyList<String>(), said(here, here.copy(routes = base.routes + Route("t", tsExit = "nas", tsName = "office"))))
+        // Another route id moving between the same two devices is said too.
+        val moved = base.copy(routes = base.routes + Route("t", tsExit = "100.64.0.1", tsName = "office") + Route("u", tsExit = "100.64.0.1", tsName = "office"),
+            apps = mapOf("org.a" to "u"))
+        val movedTo = moved.copy(routes = base.routes + Route("t", tsExit = "100.64.0.1", tsName = "office") + Route("v", tsExit = "office", tsName = "office"),
+            apps = mapOf("org.a" to "v"))
+        assertEquals(listOf("1 app exits through another Tailscale device: office instead of 100.64.0.1."), said(moved, movedTo))
     }
 
     @Test fun aSetupThatCanNotBeCompiledIsSaidSo() {

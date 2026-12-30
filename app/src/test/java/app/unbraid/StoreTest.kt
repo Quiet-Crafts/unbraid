@@ -1103,6 +1103,24 @@ class StoreTest {
         assertEquals(listOf("blob-m"), s.pendingReleases.map { it.blob })
     }
 
+    /** A reset confirmed over one unreadable setup does not remove a second one that replaced it meanwhile. */
+    @Test fun startFreshRefusesWhenTheUnreadableSetupChanged() {
+        val dir = tmp.newFolder().also(::saved)
+        File(dir, "setup.bin").writeText("garbage one")
+        val s = Store(dir) { key }
+        assertTrue(s.unreadable.value)
+        val confirmed = s.resetFingerprint()
+        val replacement = sealed("garbage two")
+        File(dir, "setup.bin").writeBytes(replacement)
+        assertFalse(s.startFresh(confirmed))
+        assertTrue(s.unreadable.value)
+        assertTrue(replacement.contentEquals(File(dir, "setup.bin").readBytes()))
+        Store(dir) { key }.apply {
+            assertTrue(unreadable.value)
+            assertEquals(mapOf("nord" to "blob"), accounts.value)
+        }
+    }
+
     /** A reset confirmed after the files opened again (a VPN start reopens them) deletes nothing. */
     @Test fun startFreshAfterRecoveryKeepsTheData() {
         val dir = tmp.newFolder().also(::saved)

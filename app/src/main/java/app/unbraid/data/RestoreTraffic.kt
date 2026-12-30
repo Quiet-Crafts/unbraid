@@ -5,6 +5,7 @@ import app.unbraid.Unbraid
 import app.unbraid.vpn.AutoSwitch
 import app.unbraid.vpn.Compiler
 import app.unbraid.vpn.LinkPicker
+import app.unbraid.vpn.TsNode
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -1010,7 +1011,8 @@ object RestoreTraffic {
 
     /** [check]'s sentences. Slow for a large setup: never on the main thread; [tick] may throw to stop it. */
     fun notes(current: Setup, next: Setup, kin: (String) -> Set<String> = { emptySet() }, tick: () -> Unit = {},
-              nbNets: Compiler.NbNets = Compiler.NbNets(), files: () -> ListFiles = { Unbraid.store.lists }): List<String> = check(current, next, kin, Budget(tick = tick), nbNets, files).map { it.text }
+              nbNets: Compiler.NbNets = Compiler.NbNets(), files: () -> ListFiles = { Unbraid.store.lists },
+              tsExits: List<TsNode> = emptyList()): List<String> = check(current, next, kin, Budget(tick = tick), nbNets, files, tsExits).map { it.text }
 
     /**
      * What the phone runs on a network of [kind] after [s]: the setup the switch by network makes of it there, as it
@@ -1058,7 +1060,8 @@ object RestoreTraffic {
      * neither [next] carries nor [files] has are compared as the restore leaves them, off ([waitingFor]), and it is counted.
      */
     fun check(current: Setup, next: Setup, kin: (String) -> Set<String> = { emptySet() }, budget: Budget = Budget(),
-              nbNets: Compiler.NbNets = Compiler.NbNets(), files: () -> ListFiles = { Unbraid.store.lists }): List<Note> {
+              nbNets: Compiler.NbNets = Compiler.NbNets(), files: () -> ListFiles = { Unbraid.store.lists },
+              tsExits: List<TsNode> = emptyList()): List<Note> {
         val here = { l: RuleList -> l.text != null || files().has(l) }
         val next = next.sharedTexts().waitingFor(here)
         val read = ReadLists()
@@ -1080,7 +1083,7 @@ object RestoreTraffic {
         if (next.servers.any { it.socks5?.needsConfirmation == true }) {
             out += Note("Restored proxy servers stay blocked until you confirm the proxy app on this phone.")
         }
-        exitChanges(current, next, kin).forEach { if (out.none { n -> n.text == it.text }) out += it }
+        exitChanges(current, next, kin, tsExits).forEach { if (out.none { n -> n.text == it.text }) out += it }
         out += ruleChanges(current, next).map(::Note)
         out += callingChanges(current, next).map(::Note)
         out += awayNotes((next.lists - current.lists.toSet()).filterNot(here)).map(::Note)
@@ -1099,7 +1102,7 @@ object RestoreTraffic {
         for ((pair, f) in others) {
             val (header, a, b) = pair
             cut = cut || f?.cut == true
-            val said = movedExits(a, b, kin).map(::Note) +
+            val said = movedExits(a, b, kin, tsExits).map(::Note) +
                 (f?.let { trafficNotes(it, a, filterOff) } ?: listOf(Note(UNKNOWN))).filter { it.text != FILTER_OFF && it.text != CUT }
             if (said.isNotEmpty()) { out += Note(header); out += said }
         }
@@ -1237,7 +1240,7 @@ object RestoreTraffic {
      * server or key, or sets other DNS servers: a familiar name is no sign the traffic goes where it went. Hosts are
      * compared whole and shortened only to be shown; never a key.
      */
-    private fun exitChanges(current: Setup, next: Setup, kin: (String) -> Set<String>): List<Note> {
+    private fun exitChanges(current: Setup, next: Setup, kin: (String) -> Set<String>, tsExits: List<TsNode>): List<Note> {
         val was = exits(current)
         val after = exits(next)
         // A spare that clashes here may run in another profile, even one only the backup has.
@@ -1305,12 +1308,12 @@ object RestoreTraffic {
             }
         }).plus(next.routes.filter { it.tsExit != null }.mapNotNull { n ->
             // A Tailscale exit route keeping its id but exiting through another device: both compile to the same tunnel.
-            val c = current.route(n.id)?.takeIf { it.tsExit != null && !it.tsExit.equals(n.tsExit, true) && !oneDevice(it, n) } ?: return@mapNotNull null
+            val c = current.route(n.id)?.takeIf { it.tsExit != null && !it.tsExit.equals(n.tsExit, true) && !sameTsDevice(it, n, tsExits) } ?: return@mapNotNull null
             Note("\"${shown(Backup.label(n.name, n.source, 256))}\" exits through another ${n.source} device: ${devices(c, n)}.")
         }).plus(next.routes.filter { it.nbExit != null }.mapNotNull { n ->
             val c = current.route(n.id)?.takeIf { it.nbExit != null && it.nbExit != n.nbExit } ?: return@mapNotNull null
             Note("\"${shown(Backup.label(n.name, n.source, 256))}\" exits through another ${n.source} device: ${devices(c, n)}.")
-        }).plus(movedExits(current, next, kin).map(::Note))
+        }).plus(movedExits(current, next, kin, tsExits).map(::Note))
     }
 
     /** Each device by its name, or by what its network is told, whole, when the names are the same; all cleaned for showing. */
@@ -1326,7 +1329,7 @@ object RestoreTraffic {
      * another after, on a route with another id (the same id is said by the route). One sentence for each network.
      * NetBird goes by network id. On Tailscale only two addresses, or two names, that can't be one device count.
      */
-    private fun movedExits(current: Setup, next: Setup, kin: (String) -> Set<String>): List<String> {
+    private fun movedExits(current: Setup, next: Setup, kin: (String) -> Set<String>, tsExits: List<TsNode>): List<String> {
         // Each network's one node in use, found once per setup and not once per app and website. Routes on another node are blocked.
         fun exits(s: Setup): Map<String, Route> {
             val blocked = Compiler.otherNodes(s)
@@ -1340,7 +1343,7 @@ object RestoreTraffic {
             val was = before[a] ?: return null
             val now = after[b] ?: return null
             if (was.source != now.source) return null
-            return (was to now).takeIf { if (was.nbExit != null) was.nbExit != now.nbExit else otherDevice(was.tsExit!!, now.tsExit!!) }
+            return (was to now).takeIf { if (was.nbExit != null) was.nbExit != now.nbExit else otherTsDevice(was.tsExit!!, now.tsExit!!, tsExits) }
         }
         val default = moved(current.defaultRoute, next.defaultRoute)
         // Apps with an entry of their own in either setup. One sharing its Android identity with an app on another route is left out.
@@ -1380,6 +1383,39 @@ object RestoreTraffic {
         val x = Compiler.ipv4(a); val y = Compiler.ipv4(b)
         if (x != null || y != null) return x != null && y != null && x != y
         return ':' !in a && ':' !in b && !a.substringBefore('.').equals(b.substringBefore('.'), ignoreCase = true)
+    }
+
+    /**
+     * A Tailscale exit identifier (address, id, or MagicDNS name) resolved through the current exit list to its device
+     * id, as picking an exit node does; null when no single listed device matches.
+     */
+    private fun tsDevice(exit: String?, tsExits: List<TsNode>): String? {
+        if (exit == null || tsExits.isEmpty()) return null
+        val name = exit.trimEnd('.')
+        if (name.isEmpty()) return null
+        var found = tsExits.filter { it.ip == name || it.ip6 == name || it.id == name }
+        if (found.isEmpty() && Compiler.ipv4(name) == null && ':' !in name) {
+            val short = name.substringBefore('.')
+            val full = '.' in name
+            if (full) found = tsExits.filter { it.dns.equals(name, ignoreCase = true) }
+            if (found.isEmpty()) found = tsExits.filter {
+                it.name.equals(name, ignoreCase = true) ||
+                    (!full || it.dns.isEmpty()) && it.name.equals(short, ignoreCase = true)
+            }
+        }
+        return found.singleOrNull()?.id?.takeIf { it.isNotBlank() }
+    }
+
+    private fun sameTsDevice(a: Route, b: Route, tsExits: List<TsNode>): Boolean {
+        val x = tsDevice(a.tsExit, tsExits)
+        val y = tsDevice(b.tsExit, tsExits)
+        return if (x != null && y != null) x == y else oneDevice(a, b)
+    }
+
+    private fun otherTsDevice(a: String?, b: String?, tsExits: List<TsNode>): Boolean {
+        val x = tsDevice(a, tsExits)
+        val y = tsDevice(b, tsExits)
+        return if (x != null && y != null) x != y else otherDevice(a.orEmpty(), b.orEmpty())
     }
 
     /**
