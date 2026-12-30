@@ -199,6 +199,21 @@ class ImportDraftTest {
         assertTrue(d.links.isEmpty())
     }
 
+    @Test fun restoringShadowsocksAcceptsASingleServerFromAConfig() {
+        val outbound = """{"type":"shadowsocks","server":"one.example","server_port":443,
+            "method":"aes-256-gcm","password":"demo"}"""
+        val one = Manual.parseServers("""{"outbounds":[$outbound]}""", emptyList())
+        val draft = ImportDraft()
+        assertNull(draft.previewServers(one))
+        assertEquals(one, draft.links)
+        draft.clear()
+        draft.refill = "s"
+        assertEquals(one.single().server, draft.previewServers(one))
+        assertTrue(draft.links.isEmpty())
+        val two = Manual.parseServers("""{"outbounds":[$outbound,${outbound.replace("one.example", "two.example")}]}""", emptyList())
+        assertEquals("Use one link or config to restore this server.", runCatching { draft.previewServers(two) }.exceptionOrNull()?.message)
+    }
+
     @Test fun restoringOneServerRefusesAList() {
         val d = ImportDraft()
         d.refill = "s"

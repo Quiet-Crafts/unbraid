@@ -490,7 +490,7 @@ fun AppsScreen(ui: Ui, disclose: () -> Unit, openPicker: (String) -> Unit) {
         ui.vpn.collectAsStateWithLifecycle().value.tsSuffix, { site, to -> ui.site(site, to); addSite = null }, { addSite = null })
     if (findList == routes.profileName.orEmpty()) FindListSheet(ui, setup, siteRoutes, routes.profileName) { findList = null }
     OwnRulesSheet(ui, setup, siteRoutes, routes.profileName)
-    openList?.let { id -> ListSheet(ui, setup, siteRoutes, id, here == null || id in here.orEmpty()) { openList = null } }
+    openList?.let { id -> ListSheet(ui, routes, siteRoutes, id, here == null || id in here.orEmpty()) { openList = null } }
 }
 
 @Composable

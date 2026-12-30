@@ -38,7 +38,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
@@ -49,6 +51,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.retain.retain
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -76,6 +79,7 @@ import app.unbraid.data.DIRECT
 import app.unbraid.data.ListRule
 import app.unbraid.data.Lists
 import app.unbraid.data.NewRule
+import app.unbraid.data.PlannedRow
 import app.unbraid.data.Policy
 import app.unbraid.data.ReadyRule
 import app.unbraid.data.Route
@@ -213,6 +217,7 @@ internal class ListAdd(val rules: List<NewRule>, val via: String?, val auto: Boo
     var at by mutableIntStateOf(-1)
     /** Why they couldn't be added. */
     var problem by mutableStateOf<String?>(null)
+    var saving by mutableStateOf(false)
     var saved = false
 }
 
@@ -345,11 +350,12 @@ private fun Progress(ui: Ui, add: ListAdd) = Column(Modifier.padding(horizontal 
     }
     add.failed.toSortedMap().forEach { (i, why) -> Text("✗ ${add.rules[i].name}: $why", style = Type.sub, color = Ink.text) }
     add.problem?.let { Text(it, style = Type.sub, color = Ink.bad) }
-    if (add.at < 0) {
+    if (add.saving) Text("Saving…", style = Type.sub)
+    else if (add.at < 0) {
         Primary(if (add.failed.isNotEmpty() || add.problem != null) "Try again" else "Add", { ui.addRules(add) })
         if (add.failed.isNotEmpty() && add.ready.isNotEmpty()) Secondary("Add the other ${add.ready.size}", { ui.saveRules(add) })
     }
-    Secondary("Back", { ui.dropRules() }, color = Ink.dim)
+    Secondary("Back", { ui.dropRules() }, enabled = !add.saving, color = Ink.dim)
 }
 
 @Composable
@@ -390,7 +396,9 @@ internal fun FindListSheet(ui: Ui, setup: Setup, offered: List<Route>, profile: 
     var last by remember { mutableStateOf<ListAdd?>(null) }
     // Added: the sheet has nothing left to do. Stopped before that: the choices are still here.
     LaunchedEffect(add) { if (add != null) last = add else if (last?.saved == true) close() }
-    ModalBottomSheet({ ui.dropRules(); close() }, sheetState = fullSheet(), containerColor = Ink.surface, contentColor = Ink.text) {
+    ModalBottomSheet({ if (ui.listAdd.value?.saving != true) { ui.dropRules(); close() } },
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true, confirmValueChange = { it != SheetValue.Hidden || ui.listAdd.value?.saving != true }),
+        containerColor = Ink.surface, contentColor = Ink.text) {
         val running = add
         if (running != null) Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             SheetTitle("Getting lists", null)
@@ -411,7 +419,8 @@ internal fun FindListSheet(ui: Ui, setup: Setup, offered: List<Route>, profile: 
                 Primary(if (picked.isEmpty()) "Pick a list" else "Next · ${counted(picked.size, "list", "lists")}", { next = true }, enabled = picked.isNotEmpty())
             }
         } else Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            val entries = remember(picked) { picked.mapNotNull { url -> RuleCatalog.entries.firstOrNull { it.url == url } } }
+            val loaded = shown != null
+            val entries = remember(picked, loaded) { if (loaded) picked.mapNotNull { url -> RuleCatalog.entries.firstOrNull { it.url == url } } else emptyList() }
             SheetTitle("Where should these go?", entries.joinToString { it.reference })
             Box(Modifier.padding(start = 10.dp)) { RouteTiles(routeTiles(setup, offered), to, to?.let(::ruleNote), indent = false) { to = it } }
             Through(ways, setup, through, { via = it }, auto) { auto = it }
@@ -434,8 +443,10 @@ internal fun OwnRulesSheet(ui: Ui, setup: Setup, offered: List<Route>, profile: 
     val draft = ui.listDraft ?: return
     val add by ui.listAdd.collectAsStateWithLifecycle()
     // A whole config can hold a server's password, and a list's address a token.
-    ModalBottomSheet({ ui.dropRules(); ui.listDraft = null }, sheetState = fullSheet(), containerColor = Ink.surface, contentColor = Ink.text,
-        properties = ModalBottomSheetProperties(securePolicy = SecureFlagPolicy.SecureOn)) {
+    val canClose = { ui.listAdd.value?.saving != true && (draft.editing == null || !draft.busy) }
+    ModalBottomSheet({ if (canClose()) { ui.dropRules(); ui.listDraft = null } },
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true, confirmValueChange = { it != SheetValue.Hidden || canClose() }),
+        containerColor = Ink.surface, contentColor = Ink.text, properties = ModalBottomSheetProperties(securePolicy = SecureFlagPolicy.SecureOn)) {
         SecureWindow()
         Column(Modifier.imePadding().verticalScroll(rememberScrollState()).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             val running = add
@@ -479,7 +490,7 @@ private fun OwnRules(ui: Ui, setup: Setup, offered: List<Route>, draft: ListDraf
         Secondary("Open file", { context.openSystemScreen(NO_FILE_PICKER) { pick.launch(arrayOf("*/*")) } }, enabled = !draft.busy)
         if (draft.file != null) Secondary("Type instead", { ui.listDraft = ListDraft(draft.profile) }, color = Ink.dim)
     }
-    if (draft.busy) Text("One moment…", style = Type.sub, color = Ink.dim, modifier = Modifier.padding(horizontal = 24.dp))
+    if (draft.busy) Text(if (draft.editing != null) "Saving…" else "One moment…", style = Type.sub, color = Ink.dim, modifier = Modifier.padding(horizontal = 24.dp))
     draft.problem?.let { Text(it, style = Type.sub, color = Ink.bad, modifier = Modifier.padding(horizontal = 24.dp)) }
     if (dat != null) {
         Destination(tiles, goal) { draft.to = it }
@@ -517,7 +528,9 @@ private fun OwnRules(ui: Ui, setup: Setup, offered: List<Route>, draft: ListDraf
             val policy = read.policy
             // Block isn't offered for a policy's proxy rules: one chosen for what was here before doesn't count.
             val to = goal.takeIf { it != BLOCK }
-            val planned = remember(policy, to, draft.family) { policy.plan(to, draft.family) }
+            val family = draft.family
+            var planned by remember(policy, to, family) { mutableStateOf(emptyList<PlannedRow>()) }
+            LaunchedEffect(policy, to, family) { planned = withContext(Dispatchers.Default) { policy.plan(to, family) } }
             val rules = remember(planned) { planned.toAdd() }
             val downloads = rules.any { it.url != null }
             val proxied = policy.rows.any { it.act == Act.PROXY && it.problem == null }
@@ -567,7 +580,7 @@ private fun Finish(label: String, enabled: Boolean, onDone: () -> Unit) = Column
 
 /** One imported rule: what it does here (✓), partly (⚠) or not at all (✗), and why. */
 @Composable
-private fun PlanLine(i: Int, p: app.unbraid.data.PlannedRow, setup: Setup) = Column {
+private fun PlanLine(i: Int, p: PlannedRow, setup: Setup) = Column {
     val mark = if (p.rules.isEmpty()) "✗" else if (p.note != null) "⚠" else "✓"
     val to = p.rules.firstOrNull()?.to?.let { if (it == BLOCK) "Block" else if (it == DIRECT) "Direct" else setup.choiceLabel(it) }
         ?: when (p.row.act) { Act.PROXY -> "proxy"; Act.DIRECT -> "Direct"; Act.BLOCK -> "Block" }
@@ -594,22 +607,32 @@ private fun DatChoice(all: List<RuleDat.Category>, picked: List<String>, onPick:
 
 // ---- one saved list ----
 
+internal fun AppRoutes.usesList(id: String): Boolean = (raw.saved + raw.live).any { p -> p.rules.any { it.list == id } }
+
 /** A saved list: what it holds, where it comes from, its updates, and its rule here when it has none. */
 @Composable
-internal fun ListSheet(ui: Ui, setup: Setup, offered: List<Route>, id: String, here: Boolean, close: () -> Unit) {
+internal fun ListSheet(ui: Ui, routes: AppRoutes, offered: List<Route>, id: String, here: Boolean, close: () -> Unit) {
+    val setup = routes.effective
     val list = setup.lists.firstOrNull { it.id == id }
     if (list == null) { LaunchedEffect(Unit) { close() }; return }
     val scope = rememberCoroutineScope()
-    var name by rememberSaveable(id) { mutableStateOf(list.name) }
+    var name by retain(id) { mutableStateOf(list.name) }
     val asked = ui.listAsked?.takeIf { it.first == id }
     var deleting by rememberSaveable(id) { mutableStateOf(false) }
-    val used = (setup.saved + setup.live).any { p -> p.rules.any { it.list == id } }
+    val used = routes.usesList(id)
+    val url = list.url
+    val ref = list.ref
+    val publisher by produceState<String?>(null, url, ref) {
+        value = if (url != null && ref != null) withContext(Dispatchers.Default) {
+            RuleCatalog.resolve(ref).firstOrNull { it.url == url }?.publisher
+        } else null
+    }
     ModalBottomSheet({ ui.renameList(id, name); ui.dropRules(); close() }, sheetState = fullSheet(), containerColor = Ink.surface, contentColor = Ink.text) {
         Column(Modifier.imePadding().verticalScroll(rememberScrollState()).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             SheetTitle(list.name, listCounts(list.names, list.addresses))
             NameField(name, "Name") { name = it }
             Column(Modifier.padding(horizontal = 24.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                val from = list.url?.let { u -> list.ref?.let { r -> RuleCatalog.resolve(r).firstOrNull { it.url == u }?.publisher } ?: hostOf(u) }
+                val from = url?.let { publisher ?: hostOf(it) }
                 if (from != null || here) Text(if (from != null) "From $from" else "Kept on this phone, with no address to update it from", style = Type.sub)
                 if (list.checked > 0) Text("Checked ${android.text.format.DateUtils.getRelativeTimeSpanString(list.checked)}", style = Type.caption, color = Ink.dim)
                 if (list.noResolve) Text(DIALLED, style = Type.caption, color = Ink.dim)

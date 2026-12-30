@@ -189,7 +189,7 @@ internal fun mullvadCountriesChanged(before: Setup, after: Setup) =
 internal data class AppInfo(val pkg: String, val label: String, val system: Boolean, val uid: Int, val identity: AppIdentity? = null, val firstInstallTime: Long? = null)
 
 /** Keep the saved choices available to edit, even when the installed app cannot use them. */
-internal class AppRoutes(raw: Setup, val profileName: String? = raw.profile, installed: (String) -> InstallState = { InstallState.Unknown },
+internal class AppRoutes(val raw: Setup, val profileName: String? = raw.profile, installed: (String) -> InstallState = { InstallState.Unknown },
                          now: Long = System.currentTimeMillis(), identity: (String) -> AppIdentity?) {
     val saved = raw.viewAs(profileName)
     val effective = raw.resolveWaiting(now, installed, effective = true).viewAs(profileName).checkedApps(identity)
@@ -1446,20 +1446,21 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
      * [limitAsk]. With one route of that provider already on a server, it offers to put both routes on that server.
      * [after] runs once [f] is saved, whether at once or on the user's yes.
      */
-    private fun guarded(after: () -> Unit = {}, stillValid: () -> Boolean = { true }, texts: List<ListText> = emptyList(), f: (Setup) -> Setup) {
+    private fun guarded(after: () -> Unit = {}, stillValid: () -> Boolean = { true },
+                        persist: ((Setup) -> Setup) -> Unit = { store.edit(it); after() }, f: (Setup) -> Setup) {
         val old = setup.value
         val acc = accounts.value
-        val o = Limits.over(old, f(old), { Limits.others(it, acc[it]) }) { p -> acc[p]?.let { a -> Providers.get(p)?.limit(a) } } ?: run { save(texts, after, f); return }
+        val o = Limits.over(old, f(old), { Limits.others(it, acc[it]) }) { p -> acc[p]?.let { a -> Providers.get(p)?.limit(a) } } ?: run { persist(f); return }
         val name = Providers.get(o.provider)?.name ?: o.provider
         // Only a route the engine runs as saved has a server worth sharing; checked again when the user answers.
         // Not with a Via of that provider: a route and its own entry on one server would clash, or be refused as the same server.
         val paired = f(old).let { n -> n.activeRoutes.any { r -> r.via != null && (r.loc.provider == o.provider || n.route(r.via)?.loc?.provider == o.provider) } }
         val anchor = old.activeRoutes.singleOrNull { !it.imported && it.loc.provider == o.provider }?.takeIf { a -> !paired && UnbraidVpn.running?.route(a.id)?.loc == a.loc }
         val server = anchor?.let { vpn.value.servers[it.id] }
-        limitAsk.value = LimitAsk(Limits.warning(name, o.limit, o.unit, o.n, o.others, o.noFixedCap), { if (stillValid()) save(texts, after, f) }, server?.let { sv ->
+        limitAsk.value = LimitAsk(Limits.warning(name, o.limit, o.unit, o.n, o.others, o.noFixedCap), { if (stillValid()) persist(f) }, server?.let { sv ->
             Location(o.provider, pinned = sv).label to {
                 if (stillValid() && setup.value.route(anchor.id)?.loc == anchor.loc && vpn.value.servers[anchor.id] == sv) {
-                    save(texts, after) { s ->
+                    persist { s ->
                         f(s).let { n -> n.copy(routes = n.routes.map { r -> if (!r.imported && r.loc.provider == o.provider && n.activeRoutes.any { it.id == r.id }) r.copy(loc = anchor.loc.copy(pinned = sv)) else r }) }
                     }
                 }
@@ -1467,11 +1468,10 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
         })
     }
 
-    /** Saves [f], then runs [after]. What new lists hold ([texts]) is on the phone before a rule can go by them. */
-    private fun save(texts: List<ListText>, after: () -> Unit, f: (Setup) -> Setup) {
-        if (texts.isEmpty()) { store.edit(f); after(); return }
-        viewModelScope.launch { if (withContext(Dispatchers.IO) { store.update(texts, f) }) after() else warn("Couldn't save the lists on this phone. Free some space, then try again.") }
-    }
+    /** Writes the list contents before their rules, and returns the problem for the open sheet. */
+    private suspend fun save(texts: List<ListText>, f: (Setup) -> Setup): String? =
+        if (withContext(Dispatchers.IO) { store.update(texts, f) }) null
+        else "Couldn't save the lists on this phone. Free some space, then try again."
 
     // ---- own servers ----
 
@@ -2135,25 +2135,28 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
     internal fun deleteList(id: String) { dropRules(); store.edit { s -> s.copy(lists = s.lists.filter { it.id != id }) } }
 
     /** Reads or downloads what [add] holds, then adds it all together. Where one can't be had, the rest waits for an answer: try again, or go on without it. */
-    internal fun addRules(add: ListAdd) = reaching(add.via.takeIf { add.rules.any { it.url != null } }) {
-        listAdd.value = add
-        add.at = 0
-        add.problem = null
-        add.failed.clear()
-        val s = setup.value
-        val name = draft
-        // Before anything is downloaded.
-        withContext(Dispatchers.Default) { s.noRoom(name, add.rules) }?.let { add.at = -1; add.problem = it; return@reaching }
-        if (add.rules.any { it.url != null }) connecting(add.via)
-        for ((i, r) in add.rules.withIndex()) {
-            if (i in add.ready) continue
-            add.at = i
-            try { add.ready[i] = withContext(Dispatchers.IO) { readyRule(r, add) } }
-            catch (e: kotlinx.coroutines.CancellationException) { throw e }
-            catch (e: Exception) { add.failed[i] = Redact.message(e, "Couldn't read this list.") }
+    internal fun addRules(add: ListAdd) {
+        if (listAdd.value?.saving == true || add.saved || add.at >= 0) return
+        reaching(add.via.takeIf { add.rules.any { it.url != null } }) {
+            listAdd.value = add
+            add.at = 0
+            add.problem = null
+            add.failed.clear()
+            val s = setup.value
+            val name = draft
+            // Before anything is downloaded.
+            withContext(Dispatchers.Default) { s.noRoom(name, add.rules) }?.let { add.at = -1; add.problem = it; return@reaching }
+            if (add.rules.any { it.url != null }) connecting(add.via)
+            for ((i, r) in add.rules.withIndex()) {
+                if (i in add.ready) continue
+                add.at = i
+                try { add.ready[i] = withContext(Dispatchers.IO) { readyRule(r, add) } }
+                catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                catch (e: Exception) { add.failed[i] = Redact.message(e, "Couldn't read this list.") }
+            }
+            add.at = -1
+            if (add.failed.isEmpty()) saveRules(add)
         }
-        add.at = -1
-        if (add.failed.isEmpty()) saveRules(add)
     }
 
     /** Runs [job] instead of the one before it. A route [via] nothing uses is connected for it, within its provider's limit, and goes down however it ends. */
@@ -2183,18 +2186,33 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
 
     /** Adds what is ready to the profile it was started for. */
     internal fun saveRules(add: ListAdd) {
+        if (listAdd.value !== add || add.saving || add.at >= 0) return
         val ready = add.ready.toSortedMap().values.toList()
         val d = draft
         val change = { s: Setup -> s.withRules(d, ready).copy(fetching = null) }
         add.problem = if (appProfile() != add.profile) "The profile changed. Close this and add the lists again." else Lists.tooMany(change(setup.value))
         if (add.problem != null) return
-        val done = { add.saved = true; dropRules(); listDraft = null }
-        val texts = ready.mapNotNull { it.text }
-        if (d != null) save(texts, done, change) else guarded(after = done, stillValid = { appProfile() == add.profile }, texts = texts, f = change)
+        val stillValid = { listAdd.value === add && !add.saving && add.at < 0 && appProfile() == add.profile }
+        val persist: ((Setup) -> Setup) -> Unit = { apply ->
+            add.saving = true
+            viewModelScope.launch {
+                try { add.problem = save(ready.mapNotNull { it.text }, apply) }
+                finally { add.saving = false }
+                if (add.problem == null) {
+                    add.saved = true
+                    dropRules()
+                    listDraft = null
+                }
+            }
+        }
+        if (d != null) persist(change) else guarded(stillValid = stillValid, persist = persist, f = change)
     }
 
     /** A sheet about lists is closed: what it was waiting for is dropped. */
-    internal fun dropRules() { listJob?.cancel(); listAdd.value = null; listAsked = null }
+    internal fun dropRules() {
+        if (listAdd.value?.saving == true) return
+        listJob?.cancel(); listAdd.value = null; listAsked = null
+    }
 
     /** The list asked for again last, and what came of it; null while it is being asked for. */
     internal var listAsked by mutableStateOf<Pair<String, String?>?>(null)
@@ -2262,15 +2280,17 @@ class Ui(app: Application, state: androidx.lifecycle.SavedStateHandle) : Android
 
     /** Own list [id] with new contents, everywhere it is used. */
     internal fun saveOwnList(d: ListDraft, id: String, name: String, terms: Terms) {
+        if (listDraft !== d || d.busy) return
         d.busy = true; d.problem = null
         viewModelScope.launch {
-            val held = withContext(Dispatchers.IO) { runCatching { ListUpdate.held(terms) } }
-            d.busy = false
-            if (listDraft !== d) return@launch // closed meanwhile
-            val new = held.getOrElse { d.problem = Redact.message(it, "Couldn't save this list."); return@launch }
-            val change = { s: Setup -> s.copy(lists = s.lists.map { if (it.id == id) new.list(id, s.lists.filter { l -> l.id != id }.freeName(name), null, null, null, false, null, 0) else it }) }
-            d.problem = Lists.tooMany(change(setup.value))
-            if (d.problem == null) save(listOf(new.text), { listDraft = null }, change)
+            try {
+                val held = withContext(Dispatchers.IO) { runCatching { ListUpdate.held(terms) } }
+                if (listDraft !== d) return@launch
+                val new = held.getOrElse { d.problem = Redact.message(it, "Couldn't save this list."); return@launch }
+                val change = { s: Setup -> s.copy(lists = s.lists.map { if (it.id == id) new.list(id, s.lists.filter { l -> l.id != id }.freeName(name), null, null, null, false, null, 0) else it }) }
+                d.problem = Lists.tooMany(change(setup.value)) ?: save(listOf(new.text), change)
+                if (d.problem == null && listDraft === d) listDraft = null
+            } finally { d.busy = false }
         }
     }
 

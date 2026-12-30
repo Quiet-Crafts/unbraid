@@ -81,6 +81,8 @@ class ImportDraft {
     internal var siteList by mutableStateOf<String?>(null)
     /** The Shadowsocks link being typed; null = no prompt. */
     var link by mutableStateOf<String?>(null)
+    /** A parsed Shadowsocks config awaiting the same confirmation as a link. */
+    internal var ssConfig by mutableStateOf<SsProfile?>(null)
     /** A server link awaiting preview or confirmation. */
     var serverLink by mutableStateOf<String?>(null)
     var preview by mutableStateOf<RelayProfile?>(null)
@@ -174,7 +176,7 @@ class ImportDraft {
     internal fun previewServers(lines: List<Manual.ServerLine>): OwnServer? {
         val line = lines.singleOrNull()
         val server = line?.server
-        if (line != null && server != null && server.ss == null && (refill != null || line.problem == null)) return server
+        if (line != null && server != null && (refill != null || server.ss == null && line.problem == null)) return server
         previewLinks(lines)
         return null
     }
@@ -263,7 +265,7 @@ class ImportDraft {
         resetProxyCheck()
     }
 
-    fun clear() { fetching?.cancel(); fetching = null; ovpn = null; user = ""; pass = ""; link = null; serverLink = null; preview = null; subscription = null; offer = null; keep = true; links = emptyList(); unticked = emptySet(); socksOpen = false; proxyApp = null; proxyRefill = null; proxyTarget = null; proxyProfile = null; proxyEdited(); proxyPastes = 0; port = ""; wg = null; clip = null; name = ""; warning = null }
+    fun clear() { fetching?.cancel(); fetching = null; ovpn = null; user = ""; pass = ""; link = null; ssConfig = null; serverLink = null; preview = null; subscription = null; offer = null; keep = true; links = emptyList(); unticked = emptySet(); socksOpen = false; proxyApp = null; proxyRefill = null; proxyTarget = null; proxyProfile = null; proxyEdited(); proxyPastes = 0; port = ""; wg = null; clip = null; name = ""; warning = null }
 }
 
 /**
@@ -413,9 +415,12 @@ class Importer(
         }
     }
 
-    private fun importSs(link: String) {
+    private fun importSs(link: String?, config: SsProfile?) {
         val typed = Manual.cleanName(draft.name, 40)
-        attempt(listOfNotNull(link, draft.clip), { Manual.parseSs(link.trim()).let { it.copy(name = typed.ifEmpty { it.name.ifBlank { it.server } }) } }) { p ->
+        attempt(listOfNotNull(link, draft.clip), {
+            val p = config ?: Manual.parseSs(requireNotNull(link).trim())
+            p.copy(name = typed.ifEmpty { p.name.ifBlank { p.server } })
+        }) { p ->
             save(OwnServer("", ss = p))
         }
     }
@@ -436,7 +441,12 @@ class Importer(
         attempt(emptyList(), { Manual.parseServers(link, ui.setup.value.servers) }) { lines ->
             if (draft.serverLink == link) {
                 val server = draft.previewServers(lines) ?: return@attempt null
-                if (old != null) require(if (old.wg != null) server.wg != null else old.relay != null && old.relay.protocol == server.relay?.protocol) { wrong }
+                if (old != null) require(when {
+                    old.ss != null -> server.ss != null
+                    old.wg != null -> server.wg != null
+                    else -> old.relay != null && old.relay.protocol == server.relay?.protocol
+                }) { wrong }
+                server.ss?.let { draft.ssConfig = it; draft.clip = link; draft.serverLink = null }
                 server.wg?.let { draft.previewWg(it, link) }
                 server.relay?.let { p ->
                     if (draft.refill == null) draft.name = if (p.name == p.kind) unnamed(p) else p.name
@@ -585,12 +595,16 @@ class Importer(
             if (draft.serverLink == null) photo?.close() else readLink(uri, true, photo)
         }
         draft.serverLink?.let { ServerLink(it, scan) }
-        draft.link?.let { link ->
+        val link = draft.link
+        val config = draft.ssConfig
+        if (link != null || config != null) {
             SecureWindow()
-            Prompt("Shadowsocks link", importLabel(), { importSs(link) }, { dismiss() }, enabled = link.isNotBlank(), danger = draft.warning != null, secure = true) {
+            Prompt(if (config == null) "Shadowsocks link" else "Shadowsocks server", importLabel(), { importSs(link, config) }, { dismiss() },
+                enabled = config != null || !link.isNullOrBlank(), danger = draft.warning != null, secure = true) {
                 Problems()
-                if (link.contains("shadow-tls=", true)) Text("ShadowTLS v3 carries TCP only. Calls and other UDP traffic are blocked.", style = Type.caption)
-                DialogField(link, { draft.link = it; draft.clip = null; draft.error = null; draft.warning = null }, "Link", "ss://…", secret = true)
+                if (config?.shadowTls == true || link?.contains("shadow-tls=", true) == true) Text("ShadowTLS v3 carries TCP only. Calls and other UDP traffic are blocked.", style = Type.caption)
+                if (link != null) DialogField(link, { draft.link = it; draft.clip = null; draft.error = null; draft.warning = null }, "Link", "ss://…", secret = true)
+                else if (config != null) Text(config.address, style = Type.sub)
                 DialogField(draft.name, { draft.name = it; draft.error = null }, "Name (optional)", "e.g. Outline")
             }
         }

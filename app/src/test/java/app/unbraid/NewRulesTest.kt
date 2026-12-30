@@ -1,7 +1,9 @@
 package app.unbraid
 
 import app.unbraid.data.*
+import app.unbraid.ui.AppRoutes
 import app.unbraid.ui.Pasted
+import app.unbraid.ui.usesList
 import app.unbraid.ui.catalogue
 import app.unbraid.ui.pasted
 import app.unbraid.vpn.ListUpdate
@@ -12,6 +14,17 @@ import org.junit.Test
 class NewRulesTest {
     private fun kept(id: String, digest: String, url: String? = null) = RuleList(id, id, digest.repeat(64), 1, 0, 0, url)
     private fun ready(list: RuleList, to: String = DIRECT) = ReadyRule(NewRule(list.name, to, url = list.url), list)
+
+    @Test fun deletingAListChecksEveryProfileWhenViewingAnotherOne() {
+        val stored = Setup(profile = "Live", rules = listOf(ListRule("live-only", DIRECT)), profiles = listOf(
+            Profile("Live", ""), Profile("Viewed", ""), Profile("Other", "", rules = listOf(ListRule("saved-only", BLOCK, on = false))),
+        ))
+        val routes = AppRoutes(stored, "Viewed") { null }
+        assertTrue(routes.effective.rules.isEmpty())
+        assertTrue(routes.usesList("live-only"))
+        assertTrue(routes.usesList("saved-only"))
+        assertFalse(routes.usesList("unused"))
+    }
 
     @Test fun whatWasPastedIsToldApart() {
         assertNull(pasted("  \n"))
