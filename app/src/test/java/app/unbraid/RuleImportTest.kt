@@ -38,7 +38,7 @@ class RuleImportTest {
         assertEquals("First", first.name)
         assertEquals(Act.PROXY, first.act)
         assertEquals("Office", first.tag)
-        assertEquals(setOf("Example"), first.terms.keyword)
+        assertEquals(setOf("example"), first.terms.keyword)
         assertEquals(setOf("www.example.org"), first.terms.exact)
         assertTrue(policy.rows[1].lan)
         assertTrue(policy.rows[2].udp443)
@@ -248,5 +248,100 @@ class RuleImportTest {
         rejected("1 KiB") { RuleImport.read("""[{"domain":"regexp:${"é".repeat(513)}","outboundTag":"direct"}]""") }
         val row = """{"domain":"regexp:^example","outboundTag":"direct"}"""
         rejected("256") { RuleImport.read(List(257) { row }.joinToString(",", "[", "]")) }
+    }
+
+    @Test fun singBoxDirectOutboundsWithRedirectsOrChainsAreNotPlainDirect() {
+        val policy = RuleImport.read("""{
+            "outbounds":[
+                {"type":"direct","tag":"chain","detour":"office"},
+                {"type":"direct","tag":"address","override_address":"192.0.2.1"},
+                {"type":"direct","tag":"port","override_port":443},
+                {"type":"direct","tag":"header","proxy_protocol":1}
+            ],
+            "route":{"rules":[
+                {"outbound":"chain","domain":"one.example"},
+                {"outbound":"address","domain":"two.example"},
+                {"outbound":"port","domain":"three.example"},
+                {"outbound":"header","domain":"four.example"}
+            ],"final":"address"}
+        }""")
+        assertEquals(4, policy.rows.size)
+        assertTrue(policy.rows.all { it.problem != null && it.terms == Terms() })
+        assertTrue("proxy" in policy.rows[0].problem.orEmpty())
+        assertTrue("redirect" in policy.rows[1].problem.orEmpty())
+        assertTrue("redirect" in policy.rows[2].problem.orEmpty())
+        assertTrue("proxy" in policy.rows[3].problem.orEmpty())
+        assertEquals(Act.PROXY, policy.final)
+        assertEquals("address", policy.finalTag)
+    }
+
+    @Test fun singBoxPlainDirectWithHarmlessFieldsStaysDirect() {
+        val policy = RuleImport.read("""{
+            "outbounds":[{"type":"direct","tag":"local","domain_strategy":"prefer_ipv4","tcp_fast_open":true}],
+            "route":{"rules":[{"outbound":"local","domain":"example.org"}],"final":"local"}
+        }""")
+        val row = policy.rows.single()
+        assertNull(row.problem)
+        assertEquals(Act.DIRECT, row.act)
+        assertEquals(setOf("example.org"), row.terms.exact)
+        assertEquals(Act.DIRECT, policy.final)
+        assertNull(policy.finalTag)
+    }
+
+    @Test fun happRouteOrderIgnoresCaseSpacingAndPutsUnnamedGroupsLast() {
+        val policy = RuleImport.read("""{"RouteOrder":" PROXY - Block ","DirectSites":["full:d.example"],
+            "BlockIp":["192.0.2.1"],"BlockSites":["full:b.example"],"ProxySites":["full:p.example"]}""")
+        assertEquals(listOf("ProxySites", "BlockIp", "BlockSites", "DirectSites"), policy.rows.map { it.name })
+    }
+
+    @Test fun happRouteOrderWithoutSpacesKeepsNormalOrder() {
+        val policy = RuleImport.read("""{"RouteOrder":"Block-Proxy-Direct","DirectSites":["full:d.example"],
+            "BlockIp":["192.0.2.1"],"ProxySites":["full:p.example"],"BlockSites":["full:b.example"]}""")
+        assertEquals(listOf("BlockIp", "BlockSites", "ProxySites", "DirectSites"), policy.rows.map { it.name })
+    }
+
+    @Test fun keywordsAreStoredInLowerCaseAcrossFormatsButRegexesKeepCase() {
+        assertEquals(setOf("ads"), RuleImport.list("keyword:ADS").keyword)
+        assertEquals(setOf("ads"), RuleImport.list("payload:\n - DOMAIN-KEYWORD,ADS").keyword)
+        assertEquals(setOf("ads"), RuleImport.list("""{"version":2,"rules":[{"domain_keyword":"ADS"}]}""").keyword)
+        val sing = RuleImport.read("""{"route":{"rules":[
+            {"outbound":"direct","domain_keyword":"ADS","domain_regex":"^ADS"}
+        ]}}""").rows.single()
+        assertEquals(setOf("ads"), sing.terms.keyword)
+        assertEquals(setOf("^ADS"), sing.terms.regex)
+        val xray = RuleImport.read("""[{"outboundTag":"direct","domain":["keyword:ADS","regexp:^ADS"]}]""").rows.single()
+        assertEquals(setOf("ads"), xray.terms.keyword)
+        assertEquals(setOf("^ADS"), xray.terms.regex)
+        val dat = app.unbraid.data.RuleDat.read(
+            java.util.Base64.getDecoder().decode("Cg0KBFRFU1QSBRIDQURT").inputStream(), setOf("test"))
+        assertEquals(setOf("ads"), dat.getValue("test").keyword)
+    }
+
+    @Test fun lowerCaseKeywordsAndMixedCaseRegexesStayAsRead() {
+        val list = RuleImport.list("payload:\n - DOMAIN-KEYWORD,shop\n - DOMAIN-REGEX,^Shop")
+        assertEquals(setOf("shop"), list.keyword)
+        assertEquals(setOf("(?i)^Shop"), list.regex)
+    }
+
+    @Test fun keywordsOverOneKiBAreRefusedWhileReading() {
+        val long = assertThrows(IllegalArgumentException::class.java) {
+            RuleImport.list("keyword:" + "a".repeat(1025))
+        }.message.orEmpty()
+        assertTrue(long, "1 KiB" in long && "keyword" in long)
+        val bytes = assertThrows(IllegalArgumentException::class.java) {
+            RuleImport.read("""{"route":{"rules":[{"outbound":"direct","domain_keyword":"${"é".repeat(513)}"}]}}""")
+        }.message.orEmpty()
+        assertTrue(bytes, "1 KiB" in bytes)
+    }
+
+    @Test fun aKeywordAtTheLimitIsAccepted() {
+        val value = "a".repeat(1024)
+        assertEquals(setOf(value), RuleImport.list("keyword:$value").keyword)
+        val bytes = "é".repeat(512)
+        assertEquals(setOf(bytes), RuleImport.list("keyword:$bytes").keyword)
+        val regex = assertThrows(IllegalArgumentException::class.java) {
+            RuleImport.list("regexp:" + "a".repeat(1025))
+        }.message.orEmpty()
+        assertTrue("1 KiB" in regex)
     }
 }

@@ -158,6 +158,12 @@ object RuleImport {
                 "A regular expression is too long. Use at most 1 KiB per expression."
             }
         }
+
+        fun keyword(value: String) {
+            require(value.length <= 1024 && value.toByteArray().size <= 1024) {
+                "A keyword is too long. Use at most 1 KiB per keyword."
+            }
+        }
     }
 
     private fun domain(value: String): String {
@@ -198,7 +204,11 @@ object RuleImport {
         fun exact(value: String) = add(exact, domain(value))
         fun suffix(value: String) = add(suffix, domain(value))
         fun under(value: String) = add(under, domain(value))
-        fun keyword(value: String) = add(keyword, value)
+        fun keyword(value: String) {
+            val term = value.lowercase()
+            limits.keyword(term)
+            add(keyword, term)
+        }
 
         fun pattern(value: String) {
             limits.pattern(value)
@@ -439,6 +449,16 @@ object RuleImport {
         ref(Ref.Kind.URL, name, url)
     }
 
+    private fun directProblem(outbound: JsonObject?): String? {
+        if (outbound == null || outbound.text("type") != "direct") return null
+        if (outbound.text("detour") != null) return "This rule needs another proxy to connect. Choose a different rule."
+        if (outbound.text("override_address") != null || outbound.text("override_port") != null) {
+            return "This rule redirects traffic to another destination. Choose a different rule."
+        }
+        if (outbound.text("proxy_protocol") != null) return "This rule needs the proxy protocol. Choose a different rule."
+        return null
+    }
+
     private fun sing(route: JsonObject, outbounds: JsonArray?, endpoints: JsonArray?): Policy {
         val rules = Rules()
         rules.notes += OMITTED
@@ -449,8 +469,8 @@ object RuleImport {
             require(definitions.put(name, set) == null) { "Two lists share a tag. Give each list a different name." }
         }
         // A legacy outbound named "block" can be a regular proxy. Only an explicit reject or a known type blocks.
-        val types = (endpoints.orEmpty() + outbounds.orEmpty()).associate { it.obj().text("tag") to it.obj().text("type") }
-        fun target(tag: String?) = when (tag?.let { types[it] }) {
+        val targets = (endpoints.orEmpty() + outbounds.orEmpty()).associate { it.obj().text("tag") to it.obj() }
+        fun target(tag: String?) = when (tag?.let { targets[it]?.text("type") }) {
             "direct" -> Act.DIRECT
             "block" -> Act.BLOCK
             null -> if (tag == "direct") Act.DIRECT else Act.PROXY
@@ -460,11 +480,13 @@ object RuleImport {
             val r = item.obj()
             val tag = r.text("outbound")
             val action = r.text("action") ?: "route"
-            rules.row(null, tag, act = if (action == "reject") Act.BLOCK else target(tag)) {
+            val act = if (action == "reject") Act.BLOCK else target(tag)
+            rules.row(null, tag, act = act) {
                 r.simple(routeKeys)
                 if (action != "route" && action != "reject" || action == "reject" && tag != null) {
                     unsupported("Choose a rule that routes or rejects traffic.")
                 }
+                if (act == Act.DIRECT && tag != null) directProblem(targets[tag])?.let { unsupported(it) }
                 destinations(r)
                 lan = r.flag("ip_is_private", false)
                 val mixed = !empty() || lan
@@ -483,7 +505,8 @@ object RuleImport {
             }
         }
         val fallback = route.text("final")
-        return rules.policy("sing-box", fallback = fallback, act = fallback?.let(::target))
+        val fallbackAct = fallback?.let { if (directProblem(targets[it]) != null) Act.PROXY else target(it) }
+        return rules.policy("sing-box", fallback = fallback, act = fallbackAct)
     }
 
     fun read(text: String): Policy {
@@ -681,8 +704,10 @@ object RuleImport {
         val fallback = if ("GlobalProxy" in o) {
             if (o.flag("GlobalProxy", false)) "proxy" else "direct"
         } else null
-        val order = o.text("RouteOrder")?.lowercase()?.split('-')
-        val keys = if (order == null) o.keys else o.keys.sortedBy { order.indexOf(groups[it].orEmpty()) }
+        val order = o.text("RouteOrder")?.split('-')?.map { it.trim().lowercase() }
+        val keys = if (order == null) o.keys else o.keys.sortedBy {
+            order.indexOf(groups[it].orEmpty()).let { i -> if (i < 0) order.size else i }
+        }
         for (key in keys) {
             val tag = groups[key] ?: continue
             val entries = o.values(key)
