@@ -12,6 +12,7 @@ app in `app/src/main/assets/notices.txt`. `tools/notices.sh` regenerates that fi
 | [NetBird](https://github.com/netbirdio/netbird) 0.86.0, its client only, with the patches in `tools/` | The NetBird connection inside libbox | BSD-3-Clause |
 | [wireguard-go](https://github.com/sagernet/wireguard-go) (SagerNet fork) | WireGuard inside libbox | MIT, Copyright WireGuard LLC |
 | [amneziawg-go](https://github.com/amnezia-vpn/amneziawg-go/tree/v3.1.20261221) | AmneziaWG inside libbox | MIT, Copyright WireGuard LLC |
+| [wireguard-go](https://github.com/netbirdio/wireguard-go) (NetBird fork), with the patches in `tools/` | WireGuard inside the NetBird client | MIT, Copyright WireGuard LLC |
 | Go standard library and runtime | Part of libbox | BSD-3-Clause |
 | [sagernet/gomobile](https://github.com/sagernet/gomobile) | Java bindings for libbox | BSD-3-Clause |
 | [go-srp](https://github.com/ProtonMail/go-srp) | The sign-in proof for *Sign in to Proton*, inside libbox | MIT, Copyright Proton Technologies AG |

@@ -64,6 +64,12 @@ computers at home while apps use their VPNs.
 There is also [unbraid for Mac](https://github.com/quiet-crafts/unbraid-mac), with the same idea and the same
 providers. It needs macOS 26 or later.
 
+## Experimental versions
+
+Some releases on the [releases page](https://github.com/quiet-crafts/unbraid/releases) are marked *experimental*. They
+let you try changes early and have had less testing. The app's update check doesn't offer them, and this page describes
+the regular version. Save a backup before you install one.
+
 ## What you can do
 
 A *route* is a path to the internet that you name in unbraid, and its *exit* is where your
@@ -534,7 +540,7 @@ you picked for that app, or for that website when it has a route of its own.
 
 Apps you set to Direct are left out of the VPN by Android itself, unless you turn on "Block connections without VPN"
 or set the DNS filter to cover Direct traffic. Then they go through unbraid and are sent straight out from inside the
-app. Android does this by user id, which a few apps share (such as Google Play services and Google Services
+app. A proxy app you use as a route also stays inside the VPN. Android does this by user id, which a few apps share (such as Google Play services and Google Services
 Framework). An app set to Direct that shares one with an app that uses a VPN route or Block goes as that app does,
 filtered or not, and its Apps menu says so. While connected, unbraid applies your setup again when an app with a saved
 choice is installed, or when an install or removal changes which apps share a user id. Apps that only follow a Direct
