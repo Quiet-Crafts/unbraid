@@ -307,7 +307,7 @@ class NetSequencesTest {
         val apply = java.io.File("src/main/java/app/unbraid/ui/Backup.kt").readText().substringAfter("fun apply()")
         assertTrue(Regex("""else if \(target == null\) finish\(false, KEEP_NO_ROOM\)\s*else commit\(here, target, c\)""").containsMatchIn(apply.substringBefore("private fun commit")))
         val commit = apply.substringAfter("private fun commit").substringBefore("fun signIns")
-        assertTrue(Regex("""if \(!taken\)\s*\{[^}]*return\s*\}[\s\S]*?AutoSwitch\.replaced\(\)""").containsMatchIn(commit))
+        assertTrue(Regex("""if \(!taken\)\s*\{[^}]*return(?:@withContext)?\s*\}[\s\S]*?AutoSwitch\.replaced\(\)""").containsMatchIn(commit))
     }
 
     @Test fun anUnlistedTransportHasNoProfileRule() {
