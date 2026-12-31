@@ -159,8 +159,9 @@ Hysteria2, TUIC v5 or AnyTLS [server link](#how-do-i-add-a-server-link). A SOCKS
 works too, and so does a Tailscale or NetBird network, including a self-hosted Headscale or NetBird server.
 
 While connected, tap *Check servers* under *Change location* → *Own servers* to see which saved servers reach the
-internet on this network. A server already in use shows its last route check. A server that needs *Via* can be
-skipped. Leaving the list clears the results.
+internet on this network. A server already in use shows its last route check. unbraid contacts the others directly from
+your phone, outside the VPN, so they see your IP address. A server that needs *Via* or some DNS filters is skipped.
+Leaving the list clears the results.
 
 For a route through one of your own servers, choose up to eight *Spare servers* in the same place and put them in order.
 When *Check internet access* finds that a server has stopped answering, unbraid can try the next one, and after the last
